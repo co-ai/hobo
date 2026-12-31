@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       force_build:
-        description: "即使上游仅更新文档，也强制重新打包发布（默认仅在代码/依赖变更时打包）"
+        description: "即使无上游新提交或仅更新文档，也递增版本号并自动打包发布新 Release"
         required: false
         type: boolean
         default: false
@@ -63,7 +63,7 @@ jobs:
 
           BEHIND="$(git rev-list --count HEAD..upstream/main)"
           echo "Commits behind upstream/main: $BEHIND"
-          if [ "$BEHIND" -eq 0 ]; then
+          if [ "$BEHIND" -eq 0 ] && [ "$FORCE_BUILD" != "true" ]; then
             echo "Already up to date with upstream/main ($UP_SHORT)."
             echo "synced=false" >> "$GITHUB_OUTPUT"
             echo "should_release=false" >> "$GITHUB_OUTPUT"
@@ -72,19 +72,28 @@ jobs:
             exit 0
           fi
 
-          # 汇总本次同步的上游提交说明（最多取最近 10 条）
-          UP_LOG="$(git log --no-merges --pretty=format:'- `%h` %s' HEAD..upstream/main | head -n 10)"
+          if [ "$BEHIND" -gt 0 ]; then
+            # 汇总本次同步的上游提交说明（最多取最近 10 条）
+            UP_LOG="$(git log --no-merges --pretty=format:'- `%h` %s' HEAD..upstream/main | head -n 10)"
 
-          # 尝试合并上游，先不自动提交，以便处理版本/包配置和冲突检测
-          set +e
-          git merge --no-commit --no-ff upstream/main
-          MERGE_RC=$?
-          set -e
+            # 尝试合并上游，先不自动提交，以便处理版本/包配置和冲突检测
+            set +e
+            git merge --no-commit --no-ff upstream/main
+            MERGE_RC=$?
+            set -e
 
-          # 保留本仓库的 .github/workflows/，避免 GITHUB_TOKEN 因缺少 workflows 权限导致推送被拒
-          if git status --porcelain .github/workflows | grep -q .; then
-            git checkout HEAD -- .github/workflows
-            git add .github/workflows
+            # 保留本仓库的 .github/workflows/，避免 GITHUB_TOKEN 因缺少 workflows 权限导致推送被拒
+            if git status --porcelain .github/workflows | grep -q .; then
+              git checkout HEAD -- .github/workflows
+              git add .github/workflows
+            fi
+          else
+            LAST_TAG="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+            if [ -n "$LAST_TAG" ]; then
+              UP_LOG="$(git log --no-merges --pretty=format:'- `%h` %s' "${LAST_TAG}..HEAD" | head -n 10)"
+            else
+              UP_LOG="- \`${UP_SHORT}\` 基于最新 main 重新打包发布"
+            fi
           fi
 
           # 自动处理必变的版本号与 fork 更新源（pubspec.yaml / lib/data/update.dart）
@@ -251,7 +260,11 @@ jobs:
             git add pubspec.yaml lib/data/update.dart
           fi
 
-          git commit --allow-empty -m "chore: sync upstream ashshay/hobo (${UP_SHORT})"
+          if [ "$BEHIND" -gt 0 ]; then
+            git commit --allow-empty -m "chore: sync upstream ashshay/hobo (${UP_SHORT})"
+          else
+            git commit -m "chore: release ${NEXT_TAG}"
+          fi
           git push origin main
 
           if [ "$CODE_CHANGED" = "true" ]; then
