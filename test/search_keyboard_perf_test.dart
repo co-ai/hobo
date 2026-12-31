@@ -121,14 +121,16 @@ void main() {
 
     await tester.pumpWidget(host(const SearchPage(expandSearch: true)));
     await tester.pump();
-    await tester.pumpAndSettle();
-
-    final scaffold = tester.widget<PrismScaffold>(find.byType(PrismScaffold));
-    expect(scaffold.resizeToAvoidBottomInset, isFalse);
 
     // 首帧不预拉离屏的推荐博文，也不在首帧同步预热关注列表。
     expect(repo.discoverFeedCalls, 0);
     expect(repo.warmFollowedCalls, 0);
+
+    await tester.pumpAndSettle();
+
+    final scaffold = tester.widget<PrismScaffold>(find.byType(PrismScaffold));
+    expect(scaffold.resizeToAvoidBottomInset, isFalse);
+    expect(repo.discoverFeedCalls, 0);
 
     final listBefore = tester.getSize(
       find.byKey(const ValueKey('discover-hot-list')),
