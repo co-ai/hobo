@@ -89,7 +89,7 @@ class UpdateCheckResult {
 
 abstract final class Updater {
   /// GitHub 账号与仓库名；所有对外地址都由这两段拼出来。
-  static const owner = 'ashshay';
+  static const owner = 'co-ai';
   static const repository = 'hobo';
 
   /// 仓库主页，`https://github.com/ashshay/hobo`。
@@ -112,8 +112,8 @@ abstract final class Updater {
   static const autoCheckInterval = Duration(hours: 6);
 
   /// 没有平台插件时的回退版本，与 `pubspec.yaml` 的 `version:` 保持一致。
-  static const _fallbackDisplayVersion = '2.1.5';
-  static const _fallbackBuildNumber = '56';
+  static const _fallbackDisplayVersion = '2.1.5-fix.1';
+  static const _fallbackBuildNumber = '57';
   static String _displayVersion = _fallbackDisplayVersion;
   static String _buildNumber = _fallbackBuildNumber;
   static bool _installedVersionLoaded = false;

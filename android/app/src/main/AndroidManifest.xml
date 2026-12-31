@@ -19,7 +19,7 @@
         android:xlargeScreens="true"
         android:anyDensity="true"/>
     <application
-        android:label="Hobo"
+        android:label="Hobo Fix"
         android:name=".HoboApplication"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -66,11 +66,11 @@
              这里刻意不用 adaptive-icon：Android 8+ 的自适应图标由启动器套遮罩，应用改不了形状，
              想做「圆角矩形 / 圆形」切换就只能把形状画进位图。 -->
         <activity-alias
-            android:name=".IconRounded"
+            android:name="${applicationId}.IconRounded"
             android:targetActivity=".MainActivity"
             android:exported="true"
             android:enabled="true"
-            android:label="Hobo"
+            android:label="Hobo Fix"
             android:icon="@mipmap/ic_launcher"
             android:roundIcon="@mipmap/ic_launcher_round">
             <intent-filter>
@@ -82,11 +82,11 @@
                 android:resource="@xml/shortcuts" />
         </activity-alias>
         <activity-alias
-            android:name=".IconCircle"
+            android:name="${applicationId}.IconCircle"
             android:targetActivity=".MainActivity"
             android:exported="true"
             android:enabled="false"
-            android:label="Hobo"
+            android:label="Hobo Fix"
             android:icon="@mipmap/ic_launcher_round"
             android:roundIcon="@mipmap/ic_launcher_round">
             <intent-filter>

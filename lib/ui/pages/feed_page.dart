@@ -53,6 +53,8 @@ class _FeedPageState extends State<FeedPage>
   final Set<String> _mounted = {};
   List<FollowGroup> _groups = const [];
   bool _groupsLoaded = false;
+  bool _groupsNetworkLoaded = false;
+  String? _groupsOwner;
   ChromeController? _chrome;
   Settings? _settings;
   Repo? _repo;
@@ -81,7 +83,6 @@ class _FeedPageState extends State<FeedPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _loadGroups());
   }
 
   @override
@@ -90,12 +91,28 @@ class _FeedPageState extends State<FeedPage>
     _settings = context.read<Settings>();
     _repo = context.read<Repo>();
     _store = context.read<Store>();
+    _syncGroupsOwner(
+      hasSession: _repo?.hasSession() == true,
+      uid: _owner(),
+    );
     final chrome = context.read<ChromeController>();
     if (!identical(chrome, _chrome)) {
       _chrome?.removeListener(_handleChromeCommand);
       _chrome = chrome..addListener(_handleChromeCommand);
       _seenHomeTopRequests = chrome.homeTopRequests;
       _seenHomeRequests = chrome.homeRequests;
+    }
+  }
+
+  void _syncGroupsOwner({required bool hasSession, required String uid}) {
+    final ownerKey = hasSession ? 'user:$uid' : 'guest';
+    if (_groupsOwner == ownerKey) return;
+    _groupsOwner = ownerKey;
+    _groupsLoaded = false;
+    _groupsNetworkLoaded = false;
+    _groups = hasSession ? (_repo?.cachedFollowGroups() ?? const []) : const [];
+    if (hasSession) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _loadGroups());
     }
   }
 
@@ -315,19 +332,53 @@ class _FeedPageState extends State<FeedPage>
   Future<void> _loadGroups() async {
     if (_groupsLoaded || !mounted) return;
     _groupsLoaded = true;
-    final repo = context.read<Repo>();
+    final repo = _repo ?? context.read<Repo>();
     if (!repo.hasSession()) return;
+    final ownerAtStart = _groupsOwner;
     try {
       final groups = await repo.followGroups();
-      if (mounted && groups.isNotEmpty) setState(() => _groups = groups);
+      if (!mounted || _groupsOwner != ownerAtStart) return;
+      final currentKey = _displayedTabKey;
+      final nextTabs = _tabsFor(
+        groupsOverride: groups,
+        networkLoadedOverride: true,
+      );
+      final nextIndex = nextTabs.indexWhere((tab) => tab.key == currentKey);
+      setState(() {
+        _groups = groups;
+        _groupsNetworkLoaded = true;
+        if (nextIndex >= 0 && !_pager.isDragging) {
+          _pager.setCount(nextTabs.length);
+          _pager.jumpToPage(nextIndex);
+        }
+      });
     } on Object {
-      // 分组拉不到不影响内置栏目。
+      // 分组拉不到不影响内置栏目与本地缓存分组。
     }
   }
 
-  List<FeedTabSelection> _tabsFor() {
-    final repo = context.read<Repo>();
+  List<FeedTabSelection> _tabsFor({
+    List<FollowGroup>? groupsOverride,
+    bool? networkLoadedOverride,
+  }) {
+    final repo = _repo ?? context.read<Repo>();
     final guest = !repo.hasSession();
+    final activeGroups = groupsOverride ?? _groups;
+    final networkLoaded = networkLoadedOverride ?? _groupsNetworkLoaded;
+    final groups = <FollowGroup>[...activeGroups];
+    // 首次升级或本地尚未缓存完整分组列表时，先用已落盘的上次选中分组占位，
+    // 避免冷启动首帧找不到该分组而先落到「关注」再跳过去。
+    if (!guest && !networkLoaded) {
+      final savedTab = _settings?.feedTab;
+      final savedGroup = savedTab?.group;
+      if (savedTab != null &&
+          savedTab.isGroup &&
+          savedGroup != null &&
+          savedGroup.gid.isNotEmpty &&
+          !groups.any((g) => g.gid == savedGroup.gid)) {
+        groups.add(savedGroup);
+      }
+    }
     final baseTabs = <FeedTabSelection>[
       const FeedTabSelection(FeedTabItem.follow),
       const FeedTabSelection(FeedTabItem.recommend),
@@ -338,7 +389,7 @@ class _FeedPageState extends State<FeedPage>
       if (!guest) const FeedTabSelection(FeedTabItem.local),
       const FeedTabSelection(FeedTabItem.favorites),
       const FeedTabSelection(FeedTabItem.nearby),
-      for (final group in _groups) FeedTabSelection(FeedTabItem.group, group),
+      for (final group in groups) FeedTabSelection(FeedTabItem.group, group),
     ];
     final tabs = orderFeedTabs(
       baseTabs,
@@ -740,7 +791,10 @@ class _FeedPageState extends State<FeedPage>
       }
     }
     _nearbySignature = nearbySignature;
-    final hasSession = context.select<Repo, bool>((r) => r.hasSession());
+    final (hasSession, sessionUid) = context.select<Repo, (bool, String)>(
+      (r) => (r.hasSession(), r.session?.uid ?? ''),
+    );
+    _syncGroupsOwner(hasSession: hasSession, uid: sessionUid);
     // 必须在这里（build 内）订阅：下面 Selector.builder 里的 context 还是本 state
     // 的 context，等 ChromeController 变化触发 Selector 重建时再调 context.select
     // 就不在 build 方法里了，debug 会直接触发 provider 的断言红屏。
@@ -1173,6 +1227,10 @@ class _FeedTabSwitcherState extends State<_FeedTabSwitcher> {
     super.didUpdateWidget(oldWidget);
     final index = _index;
     if (index < 0 || index == _lastIndex || widget.tabs.length < 2) return;
+    if (oldWidget.selected.key == widget.selected.key) {
+      _lastIndex = index;
+      return;
+    }
     final count = widget.tabs.length;
     final forward = (index - _lastIndex + count) % count;
     final backward = (count - forward) % count;

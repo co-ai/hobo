@@ -1106,6 +1106,7 @@ class Repo extends ChangeNotifier {
     _injectedCookieSignature = '';
     await resetAccountCaches(clearSnapshotsAndScrolls: true);
     store.clearFeedSnapshots();
+    store.clearFollowGroups();
     store.clearSession();
     session = null;
     await CookieVault.clearWebViewCookies();
@@ -1376,6 +1377,15 @@ class Repo extends ChangeNotifier {
     return FeedPage(items, next.isEmpty ? null : next);
   }
 
+  /// 同步读取已缓存的关注分组（内存优先，其次本地落盘），用于冷启动首帧直接还原上次分组。
+  List<FollowGroup> cachedFollowGroups() {
+    if (guest) return const [];
+    if (_cachedFollowGroups.isNotEmpty) return _cachedFollowGroups;
+    final stored = store.followGroups(session?.uid ?? '');
+    if (stored.isNotEmpty) _cachedFollowGroups = stored;
+    return stored;
+  }
+
   /// 账号里的自建关注分组（网页版 `ajax/feed/allGroups`）。
   Future<List<FollowGroup>> followGroups({bool force = false}) async {
     if (guest) return const [];
@@ -1393,6 +1403,7 @@ class Repo extends ChangeNotifier {
     final groups = parseFollowGroups(root);
     _cachedFollowGroups = groups;
     _cachedFollowGroupsAt = DateTime.now().millisecondsSinceEpoch;
+    store.saveFollowGroups(session?.uid ?? '', groups);
     return groups;
   }
 

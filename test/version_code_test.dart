@@ -10,20 +10,20 @@ import 'package:hobo/data/update.dart';
 const int highestShippedBuildNumber = 55;
 
 RegExp _versionLine = RegExp(
-  r'^version:\s*(\d+)\.(\d+)\.(\d+)\+(\d+)\s*$',
+  r'^version:\s*(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?\+(\d+)\s*$',
   multiLine: true,
 );
 
-({int major, int minor, int patch, int build})? parsePubspecVersion(
-  String yaml,
-) {
+({int major, int minor, int patch, String suffix, int build})?
+parsePubspecVersion(String yaml) {
   final match = _versionLine.firstMatch(yaml);
   if (match == null) return null;
   return (
     major: int.parse(match.group(1)!),
     minor: int.parse(match.group(2)!),
     patch: int.parse(match.group(3)!),
-    build: int.parse(match.group(4)!),
+    suffix: match.group(4) ?? '',
+    build: int.parse(match.group(5)!),
   );
 }
 
@@ -34,6 +34,7 @@ void main() {
     expect(parsed!.major, 1);
     expect(parsed.minor, 19);
     expect(parsed.patch, 7);
+    expect(parsed.suffix, '');
     expect(parsed.build, 39);
     expect(parsePubspecVersion('name: app\n'), isNull);
   });
@@ -51,7 +52,7 @@ void main() {
     );
     expect(
       Updater.displayVersion,
-      '${version.major}.${version.minor}.${version.patch}',
+      '${version.major}.${version.minor}.${version.patch}${version.suffix}',
       reason: 'Updater 的回退版本号必须和 pubspec.yaml 保持一致',
     );
     expect(
