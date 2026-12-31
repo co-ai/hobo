@@ -99,7 +99,8 @@ class _SearchPageState extends State<SearchPage>
   final ScrollController _discoverScroll = ScrollController();
 
   /// 发现页搜索框展开 / 收起动画。收起后不保留 SearchField 的焦点与键盘。
-  static const Duration _searchMotion = Duration(milliseconds: 320);
+  /// 160ms 既保留展开视觉过渡，也大幅缩短点击发现页搜索按钮后等待弹键盘的延迟。
+  static const Duration _searchMotion = Duration(milliseconds: 160);
   static const double _toolbarHeight = 56;
   late final AnimationController _searchAnim;
   bool _searchOpen = false;
@@ -107,8 +108,6 @@ class _SearchPageState extends State<SearchPage>
   bool _focusAfterExpand = false;
   bool _metricsScheduled = false;
   Timer? _warmFollowedTimer;
-  Animation<double>? _pendingRouteAnim;
-  AnimationStatusListener? _pendingRouteListener;
 
   /// 系统键盘是否曾经弹起：它落下而搜索框还开着，就是系统返回收起了键盘。
   bool _keyboardWasVisible = false;
@@ -153,54 +152,18 @@ class _SearchPageState extends State<SearchPage>
         _loadHot();
         if (_focusAfterExpand && _searchOpen && !_collapsing) {
           _focusAfterExpand = false;
-          _requestSearchFocusAfterRouteTransition();
+          // 独立搜索页已关闭随键盘压缩与整页重建，首帧直接请求焦点，
+          // 不再等待 CardPageRoute 弹簧拖尾（约 450–550ms）才弹输入法。
+          _focus.requestFocus();
         }
       }
     });
     _input.addListener(_onInputChanged);
   }
 
-  void _clearPendingRouteListener() {
-    if (_pendingRouteAnim != null && _pendingRouteListener != null) {
-      _pendingRouteAnim!.removeStatusListener(_pendingRouteListener!);
-    }
-    _pendingRouteAnim = null;
-    _pendingRouteListener = null;
-  }
-
-  /// 独立搜索页推入时先等页面转场结束再请求输入法，避免路由动画与软键盘弹出动画叠加掉帧。
-  void _requestSearchFocusAfterRouteTransition() {
-    if (!mounted || !_searchOpen || _collapsing) return;
-    _clearPendingRouteListener();
-    final routeAnim = ModalRoute.of(context)?.animation;
-    if (routeAnim == null ||
-        routeAnim.status == AnimationStatus.completed ||
-        routeAnim.value >= 1.0) {
-      _focus.requestFocus();
-      return;
-    }
-    void onStatus(AnimationStatus status) {
-      if (status != AnimationStatus.completed &&
-          status != AnimationStatus.dismissed) {
-        return;
-      }
-      _clearPendingRouteListener();
-      if (mounted &&
-          status == AnimationStatus.completed &&
-          _searchOpen &&
-          !_collapsing) {
-        _focus.requestFocus();
-      }
-    }
-    _pendingRouteAnim = routeAnim;
-    _pendingRouteListener = onStatus;
-    routeAnim.addStatusListener(onStatus);
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _clearPendingRouteListener();
     _warmFollowedTimer?.cancel();
     _debounce?.cancel();
     _searchAnim.dispose();
@@ -863,6 +826,7 @@ class _SearchPageState extends State<SearchPage>
       key: const ValueKey('discover-search-field'),
       controller: _input,
       focusNode: _focus,
+      autofocus: widget.expandSearch && widget.initialQuery.trim().isEmpty,
       hintText: '搜索微博、用户、话题',
       onSubmitted: () => _submit(_input.text),
       onChanged: (_) {},

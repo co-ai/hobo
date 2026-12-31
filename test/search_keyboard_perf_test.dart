@@ -172,7 +172,7 @@ void main() {
     expect(find.byKey(const ValueKey('discover-search-field')), findsNothing);
   });
 
-  testWidgets('顶栏推入独立搜索页时等路由转场完成后再请求键盘焦点', (tester) async {
+  testWidgets('顶栏推入独立搜索页时首帧即请求键盘焦点，不等路由弹簧拖尾结束', (tester) async {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -197,13 +197,12 @@ void main() {
 
     await tester.tap(find.text('打开搜索'));
     await tester.pump();
-    // 转场进行中（50ms < 200ms）：搜索框已渲染但尚未抢焦弹键盘。
+    // 首帧即请求焦点，不等 CardPageRoute 弹簧完全静止（~500ms）。
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.byKey(const ValueKey('discover-search-field')), findsOneWidget);
     final during = tester.widget<EditableText>(find.byType(EditableText));
-    expect(during.focusNode.hasFocus, isFalse);
+    expect(during.focusNode.hasFocus, isTrue);
 
-    // 转场完成后自动聚焦。
     await tester.pumpAndSettle();
     final after = tester.widget<EditableText>(find.byType(EditableText));
     expect(after.focusNode.hasFocus, isTrue);
