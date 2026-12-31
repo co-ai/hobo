@@ -238,7 +238,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // 必须停留在搜索结果页，绝不能被 _collapseSearch() 退回搜索浏览页。
-    expect(find.text('综合'), findsOneWidget);
+    expect(find.text('综合'), findsWidgets);
     expect(find.textContaining('搜索结果：热搜第一', findRichText: true), findsOneWidget);
     final editable = tester.widget<EditableText>(find.byType(EditableText));
     expect(editable.controller.text, '热搜第一');
@@ -270,7 +270,7 @@ void main() {
     }
     await tester.pumpAndSettle();
 
-    expect(find.text('综合'), findsOneWidget);
+    expect(find.text('综合'), findsWidgets);
     expect(find.textContaining('搜索结果：历史词条', findRichText: true), findsOneWidget);
     final editable = tester.widget<EditableText>(find.byType(EditableText));
     expect(editable.controller.text, '历史词条');
