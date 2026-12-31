@@ -1299,9 +1299,7 @@ class _FeedTabSwitcherState extends State<_FeedTabSwitcher> {
             child: child,
           ),
           child: Row(
-            key: ValueKey(
-              '${widget.selected.key}|${visible.map((t) => t.key).join(',')}',
-            ),
+            key: ValueKey(widget.selected.key),
             mainAxisSize: MainAxisSize.min,
             children: [
               for (var i = 0; i < visible.length; i++) ...[
