@@ -89,6 +89,9 @@ class _SearchPageState extends State<SearchPage>
     count: _DiscoverTab.values.length,
   );
 
+  /// 发现页两个内容页：只挂载访问过的页，避免打开搜索框时把离屏推荐博文整棵树一起建出来。
+  final Set<_DiscoverTab> _mountedDiscover = {_DiscoverTab.hot};
+
   /// 发现页推荐博文流（对标官方版发现页热搜下方推荐微博）。
   DiscoverChannel _discoverChannel = DiscoverChannel.hot;
   final Map<DiscoverChannel, FeedController> _discoverFeeds = {};
@@ -102,6 +105,10 @@ class _SearchPageState extends State<SearchPage>
   bool _searchOpen = false;
   bool _collapsing = false;
   bool _focusAfterExpand = false;
+  bool _metricsScheduled = false;
+  Timer? _warmFollowedTimer;
+  Animation<double>? _pendingRouteAnim;
+  AnimationStatusListener? _pendingRouteListener;
 
   /// 系统键盘是否曾经弹起：它落下而搜索框还开着，就是系统返回收起了键盘。
   bool _keyboardWasVisible = false;
@@ -136,24 +143,65 @@ class _SearchPageState extends State<SearchPage>
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(context.read<Repo>().warmFollowedUsers());
+      // 延后预热已关注列表，避免页面转场与弹出输入法首帧被同步读盘 JSON 抢占主线程。
+      _warmFollowedTimer = Timer(const Duration(milliseconds: 450), () {
+        if (mounted) unawaited(context.read<Repo>().warmFollowedUsers());
+      });
       if (widget.initialQuery.isNotEmpty) {
         _submit(widget.initialQuery);
       } else {
         _loadHot();
-        _ensureDiscoverFeed(_discoverChannel);
         if (_focusAfterExpand && _searchOpen && !_collapsing) {
           _focusAfterExpand = false;
-          _focus.requestFocus();
+          _requestSearchFocusAfterRouteTransition();
         }
       }
     });
     _input.addListener(_onInputChanged);
   }
 
+  void _clearPendingRouteListener() {
+    if (_pendingRouteAnim != null && _pendingRouteListener != null) {
+      _pendingRouteAnim!.removeStatusListener(_pendingRouteListener!);
+    }
+    _pendingRouteAnim = null;
+    _pendingRouteListener = null;
+  }
+
+  /// 独立搜索页推入时先等页面转场结束再请求输入法，避免路由动画与软键盘弹出动画叠加掉帧。
+  void _requestSearchFocusAfterRouteTransition() {
+    if (!mounted || !_searchOpen || _collapsing) return;
+    _clearPendingRouteListener();
+    final routeAnim = ModalRoute.of(context)?.animation;
+    if (routeAnim == null ||
+        routeAnim.status == AnimationStatus.completed ||
+        routeAnim.value >= 1.0) {
+      _focus.requestFocus();
+      return;
+    }
+    void onStatus(AnimationStatus status) {
+      if (status != AnimationStatus.completed &&
+          status != AnimationStatus.dismissed) {
+        return;
+      }
+      _clearPendingRouteListener();
+      if (mounted &&
+          status == AnimationStatus.completed &&
+          _searchOpen &&
+          !_collapsing) {
+        _focus.requestFocus();
+      }
+    }
+    _pendingRouteAnim = routeAnim;
+    _pendingRouteListener = onStatus;
+    routeAnim.addStatusListener(onStatus);
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _clearPendingRouteListener();
+    _warmFollowedTimer?.cancel();
     _debounce?.cancel();
     _searchAnim.dispose();
     _input.dispose();
@@ -170,14 +218,29 @@ class _SearchPageState extends State<SearchPage>
     super.dispose();
   }
 
+  /// 非订阅读取当前键盘高度：严禁在回调里调 `MediaQuery.maybeViewInsetsOf(context)`，
+  /// 否则会把整棵 SearchPage 订阅到 viewInsets，键盘弹起动画每一帧都整页重建。
+  double _currentKeyboardInset() {
+    final viewBottom = View.maybeOf(context)?.viewInsets.bottom ?? 0;
+    if (viewBottom > 0) return viewBottom;
+    final mq =
+        context
+                .getElementForInheritedWidgetOfExactType<MediaQuery>()
+                ?.widget
+            as MediaQuery?;
+    return mq?.data.viewInsets.bottom ?? 0;
+  }
+
   /// 系统键盘收起时同步把搜索框反向收缩：有些机型（尤其手势返回）不会
   /// 把焦点从输入框上移走，只把软键盘落下去，仅靠 PopScope 兜不住。
   @override
   void didChangeMetrics() {
+    if (_metricsScheduled) return;
+    _metricsScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _metricsScheduled = false;
       if (!mounted) return;
-      final visible =
-          (MediaQuery.maybeViewInsetsOf(context)?.bottom ?? 0) > 0;
+      final visible = _currentKeyboardInset() > 0;
       if (visible) {
         _keyboardWasVisible = true;
         return;
@@ -308,9 +371,12 @@ class _SearchPageState extends State<SearchPage>
       _suggestions = const [];
       _followedCandidates = const [];
     });
-    // 独立搜索页可能是带着关键词直接进来的：回到搜索浏览页时补拉热搜 / 推荐。
+    // 独立搜索页可能是带着关键词直接进来的：回到搜索浏览页时补拉热搜。
     if (_hot.isEmpty && !_loadingHot) _loadHot();
-    if (_discoverFeeds.isEmpty) _ensureDiscoverFeed(_discoverChannel);
+    if (_mountedDiscover.contains(_DiscoverTab.posts) &&
+        _discoverFeeds.isEmpty) {
+      _ensureDiscoverFeed(_discoverChannel);
+    }
     _searchAnim.duration = disabled ? Duration.zero : _searchMotion;
     if (disabled) {
       _searchAnim.value = 0;
@@ -471,11 +537,27 @@ class _SearchPageState extends State<SearchPage>
     _ensureDiscoverFeed(channel);
   }
 
+  void _mountDiscover(int index) {
+    if (index < 0 || index >= _DiscoverTab.values.length) return;
+    final tab = _DiscoverTab.values[index];
+    if (_mountedDiscover.contains(tab)) return;
+    setState(() => _mountedDiscover.add(tab));
+    if (tab == _DiscoverTab.posts) {
+      _ensureDiscoverFeed(_discoverChannel);
+    }
+  }
+
   void _switchDiscoverTab(_DiscoverTab tab) {
     if (tab == _discoverTab) return;
     _discoverScrollAccum = 0;
     _setChromeHidden(false);
-    setState(() => _discoverTab = tab);
+    setState(() {
+      _discoverTab = tab;
+      _mountedDiscover.add(tab);
+    });
+    if (tab == _DiscoverTab.posts) {
+      _ensureDiscoverFeed(_discoverChannel);
+    }
   }
 
   Future<void> _refreshDiscoverFeed() async {
@@ -588,6 +670,9 @@ class _SearchPageState extends State<SearchPage>
         }
       },
       child: PrismScaffold(
+        // 搜索框固定在顶栏、正文均为可滚动列表；关闭随键盘逐帧压缩页面高度，
+        // 避免软键盘弹出动画期间每帧触发布局重排与整页重绘导致掉帧卡顿。
+        resizeToAvoidBottomInset: false,
         bar: HoboAppBar(
           leading: leading,
           // 顶栏内容自己留了左右对称的 44dp 槽位（返回 / 搜索），标题铺满整条
@@ -622,10 +707,12 @@ class _SearchPageState extends State<SearchPage>
                 ),
         ),
         // 点内容区空白：清空输入并反向收缩（列表项、按钮自己的点击优先）。
-        body: GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTap: _searchOpen ? _collapseSearch : null,
-          child: _buildBody(),
+        body: RepaintBoundary(
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: _searchOpen ? _collapseSearch : null,
+            child: _buildBody(),
+          ),
         ),
       ),
     );
@@ -1020,6 +1107,8 @@ class _SearchPageState extends State<SearchPage>
       );
     }
 
+    children.add(const _KeyboardBottomSpacer());
+
     return ListView(
       padding: EdgeInsets.fromLTRB(
         16,
@@ -1064,9 +1153,12 @@ class _SearchPageState extends State<SearchPage>
       index: _discoverTab.index,
       onIndexChanged: (index) =>
           _switchDiscoverTab(_DiscoverTab.values[index]),
+      onNeedsPage: _mountDiscover,
       children: [
         _buildHotPage(settings, matcher, bottomPad),
-        _buildPostsPage(bottomPad),
+        _mountedDiscover.contains(_DiscoverTab.posts)
+            ? _buildPostsPage(bottomPad)
+            : const SizedBox.shrink(),
       ],
     );
   }
@@ -1843,5 +1935,16 @@ class _TopicPageState extends State<TopicPage> with TickerProviderStateMixin {
       onEditHistory: (status) => openStatusEditHistory(context, status),
       onLongPressStatus: (status) => showStatusActions(context, status),
     );
+  }
+}
+
+/// 仅在候选列表尾部订阅键盘高度，让最后几项候选能滚出键盘上方，
+/// 同时不把整棵 SearchPage 订阅到 `MediaQuery.viewInsets`。
+class _KeyboardBottomSpacer extends StatelessWidget {
+  const _KeyboardBottomSpacer();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(height: MediaQuery.viewInsetsOf(context).bottom);
   }
 }

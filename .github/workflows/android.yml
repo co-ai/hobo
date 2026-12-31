@@ -65,7 +65,9 @@ jobs:
           lib/data/repo.dart
           lib/data/update.dart
           lib/ui/pages/feed_page.dart
+          lib/ui/pages/search_page.dart
           test/feed_group_startup_test.dart
+          test/search_keyboard_perf_test.dart
           test/version_code_test.dart
 
       - name: Run feed and version tests
@@ -74,6 +76,9 @@ jobs:
           test/feed_group_startup_test.dart
           test/feed_snapshot_test.dart
           test/feed_tab_layout_and_status_style_test.dart
+          test/search_back_test.dart
+          test/discover_redesign_test.dart
+          test/search_keyboard_perf_test.dart
           test/version_code_test.dart
 
       - name: Configure Android signing
