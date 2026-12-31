@@ -1188,6 +1188,12 @@ class Store {
 
   static const _followGroupsFile = 'follow_groups.json';
 
+  /// 是否已经为该账号落盘过关注分组列表（区分「未缓存」与「已缓存空表」）。
+  bool hasFollowGroups(String owner) {
+    final root = _readObject(_followGroupsFile);
+    return root[_snapshotOwner(owner)] is List;
+  }
+
   /// 读某个账号上次落盘的关注分组列表；未缓存时返回空表。
   List<FollowGroup> followGroups(String owner) {
     final root = _readObject(_followGroupsFile);

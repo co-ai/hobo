@@ -177,6 +177,25 @@ jobs:
           )
           PY
 
+          # 对双方内容完全一致的冲突文件（例如上游已合并我们提过的 PR）自动采纳上游版本
+          python3 - <<'PY'
+          import subprocess
+          conflicts = subprocess.check_output(
+              ["git", "diff", "--name-only", "--diff-filter=U"], text=True
+          ).splitlines()
+          for path in conflicts:
+              if not path:
+                  continue
+              try:
+                  ours = subprocess.check_output(["git", "show", f":2:{path}"])
+                  theirs = subprocess.check_output(["git", "show", f":3:{path}"])
+              except subprocess.CalledProcessError:
+                  continue
+              if ours == theirs:
+                  subprocess.check_call(["git", "checkout", "--theirs", "--", path])
+                  subprocess.check_call(["git", "add", path])
+          PY
+
           # 检查是否仍有未解决的代码冲突
           REMAINING="$(git diff --name-only --diff-filter=U)"
           if [ -n "$REMAINING" ]; then
@@ -199,9 +218,15 @@ jobs:
           可以把本 Issue 链接直接发给 AI 助手解决冲突并发布新版 APK。
           EOF
           )
-            EXISTING="$(gh issue list --state open --search "上游同步存在代码冲突 (${UP_SHORT}) in:title" --json number --jq '.[0].number // empty')"
+            {
+              echo "## 上游同步存在代码冲突 (\`${UP_SHORT}\`)"
+              echo ""
+              echo "$ISSUE_BODY"
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            EXISTING="$(gh issue list --state open --search "上游同步存在代码冲突 (${UP_SHORT}) in:title" --json number --jq '.[0].number // empty' 2>/dev/null || true)"
             if [ -z "$EXISTING" ]; then
-              gh issue create --title "$ISSUE_TITLE" --body "$ISSUE_BODY"
+              gh issue create --title "$ISSUE_TITLE" --body "$ISSUE_BODY" || echo "Warning: unable to create conflict issue (check repo Issues setting)."
             else
               echo "Conflict issue #$EXISTING already exists."
             fi

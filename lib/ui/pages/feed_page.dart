@@ -54,6 +54,7 @@ class _FeedPageState extends State<FeedPage>
   List<FollowGroup> _groups = const [];
   bool _groupsLoaded = false;
   bool _groupsNetworkLoaded = false;
+  bool _hasGroupsCache = false;
   String? _groupsOwner;
   ChromeController? _chrome;
   Settings? _settings;
@@ -110,6 +111,7 @@ class _FeedPageState extends State<FeedPage>
     _groupsOwner = ownerKey;
     _groupsLoaded = false;
     _groupsNetworkLoaded = false;
+    _hasGroupsCache = hasSession && (_repo?.hasCachedFollowGroups() ?? false);
     _groups = hasSession ? (_repo?.cachedFollowGroups() ?? const []) : const [];
     if (hasSession) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _loadGroups());
@@ -337,21 +339,29 @@ class _FeedPageState extends State<FeedPage>
     final ownerAtStart = _groupsOwner;
     try {
       final groups = await repo.followGroups();
-      if (!mounted || _groupsOwner != ownerAtStart) return;
+      if (!mounted || !repo.hasSession() || _groupsOwner != ownerAtStart) return;
       final currentKey = _displayedTabKey;
       final nextTabs = _tabsFor(
         groupsOverride: groups,
         networkLoadedOverride: true,
+        hasGroupsCacheOverride: true,
       );
       final nextIndex = nextTabs.indexWhere((tab) => tab.key == currentKey);
       setState(() {
         _groups = groups;
         _groupsNetworkLoaded = true;
-        if (nextIndex >= 0 && !_pager.isDragging) {
+        _hasGroupsCache = true;
+        if (nextIndex >= 0 && !_pager.isDragging && !_pager.isAnimating) {
           _pager.setCount(nextTabs.length);
           _pager.jumpToPage(nextIndex);
         }
       });
+      final savedTab = _settings?.feedTab;
+      if (savedTab != null &&
+          savedTab.isGroup &&
+          !groups.any((g) => g.gid == savedTab.group!.gid)) {
+        _settings?.clearGroupFeedTab();
+      }
     } on Object {
       // 分组拉不到不影响内置栏目与本地缓存分组。
     }
@@ -360,15 +370,18 @@ class _FeedPageState extends State<FeedPage>
   List<FeedTabSelection> _tabsFor({
     List<FollowGroup>? groupsOverride,
     bool? networkLoadedOverride,
+    bool? hasGroupsCacheOverride,
   }) {
     final repo = _repo ?? context.read<Repo>();
     final guest = !repo.hasSession();
     final activeGroups = groupsOverride ?? _groups;
     final networkLoaded = networkLoadedOverride ?? _groupsNetworkLoaded;
+    final hasGroupsCache = hasGroupsCacheOverride ?? _hasGroupsCache;
     final groups = <FollowGroup>[...activeGroups];
     // 首次升级或本地尚未缓存完整分组列表时，先用已落盘的上次选中分组占位，
     // 避免冷启动首帧找不到该分组而先落到「关注」再跳过去。
-    if (!guest && !networkLoaded) {
+    // 若本地已落盘过完整分组列表（哪怕为空或不包含该分组），说明该分组已不存在，不再占位。
+    if (!guest && !networkLoaded && !hasGroupsCache) {
       final savedTab = _settings?.feedTab;
       final savedGroup = savedTab?.group;
       if (savedTab != null &&
