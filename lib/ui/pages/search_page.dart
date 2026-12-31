@@ -240,14 +240,22 @@ class _SearchPageState extends State<SearchPage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _metricsScheduled = false;
       if (!mounted) return;
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        _keyboardWasVisible = false;
+        return;
+      }
       final visible = _currentKeyboardInset() > 0;
       if (visible) {
-        _keyboardWasVisible = true;
+        // 已提交搜索结果后，键盘收起途中残余帧不应再次置位。
+        if (_query.isEmpty) _keyboardWasVisible = true;
         return;
       }
       if (!_keyboardWasVisible) return;
       _keyboardWasVisible = false;
-      if (_searchOpen && !_collapsing) _collapseSearch();
+      // 仅在尚未提交搜索结果（仍在输入态）时，随系统收起键盘反向收缩搜索框；
+      // 点击搜索历史 / 热搜 / 联想或回车提交后，_submit() 主动 unfocus() 收键盘，
+      // 绝不能误触发 _collapseSearch() 把刚打开的搜索结果退回搜索页。
+      if (_searchOpen && !_collapsing && _query.isEmpty) _collapseSearch();
     });
   }
 
@@ -491,6 +499,7 @@ class _SearchPageState extends State<SearchPage>
       ..text = query
       ..selection = TextSelection.collapsed(offset: query.length);
     _updatingInput = false;
+    _keyboardWasVisible = false;
     _focus.unfocus();
     context.read<Settings>().pushSearchHistory(query);
     _feed?.dispose();
@@ -1046,6 +1055,7 @@ class _SearchPageState extends State<SearchPage>
                     query: draft,
                     tag: tags.tagOf(followed[i].id),
                     onPressed: () {
+                      _keyboardWasVisible = false;
                       _focus.unfocus();
                       openUser(context, followed[i]);
                     },

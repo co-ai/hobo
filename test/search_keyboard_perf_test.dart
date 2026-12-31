@@ -52,6 +52,23 @@ class _TrackingSearchRepo extends Repo {
     warmFollowedCalls++;
     return const [];
   }
+
+  @override
+  Future<FeedPage> search(
+    String query, {
+    int page = 1,
+    bool force = true,
+    SearchSort sort = SearchSort.comprehensive,
+    SearchFilter filter = SearchFilter.empty,
+  }) async => FeedPage([
+    Status(
+      id: 'res-1',
+      mid: 'res-1',
+      textHtml: '搜索结果：$query',
+      createdAt: '2026-12-31 23:00:00',
+      source: '',
+    ),
+  ], null);
 }
 
 void main() {
@@ -190,5 +207,72 @@ void main() {
     await tester.pumpAndSettle();
     final after = tester.widget<EditableText>(find.byType(EditableText));
     expect(after.focusNode.hasFocus, isTrue);
+  });
+
+  testWidgets('键盘弹起时首次点击热搜词条，软键盘收起不会把结果页退回搜索页', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.padding = const FakeViewPadding(top: 44, bottom: 24);
+    tester.view.viewPadding = const FakeViewPadding(top: 44, bottom: 24);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(host(const SearchPage(expandSearch: true)));
+    await tester.pumpAndSettle();
+
+    // 模拟系统软键盘已经弹起。
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pump();
+
+    // 首次点击热搜词条。
+    await tester.tap(find.text('热搜第一'));
+    await tester.pump();
+
+    // 模拟 _focus.unfocus() 触发软键盘逐帧落下（含残余帧 -> 0）。
+    for (final height in [240.0, 120.0, 0.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: height);
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+
+    // 必须停留在搜索结果页，绝不能被 _collapseSearch() 退回搜索浏览页。
+    expect(find.text('综合'), findsOneWidget);
+    expect(find.textContaining('搜索结果：热搜第一', findRichText: true), findsOneWidget);
+    final editable = tester.widget<EditableText>(find.byType(EditableText));
+    expect(editable.controller.text, '热搜第一');
+  });
+
+  testWidgets('键盘弹起时首次点击搜索历史，软键盘收起不会把结果页退回搜索页', (
+    tester,
+  ) async {
+    settings.pushSearchHistory('历史词条');
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.padding = const FakeViewPadding(top: 44, bottom: 24);
+    tester.view.viewPadding = const FakeViewPadding(top: 44, bottom: 24);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(host(const SearchPage(expandSearch: true)));
+    await tester.pumpAndSettle();
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pump();
+
+    await tester.tap(find.text('历史词条'));
+    await tester.pump();
+
+    for (final height in [200.0, 80.0, 0.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: height);
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+
+    expect(find.text('综合'), findsOneWidget);
+    expect(find.textContaining('搜索结果：历史词条', findRichText: true), findsOneWidget);
+    final editable = tester.widget<EditableText>(find.byType(EditableText));
+    expect(editable.controller.text, '历史词条');
   });
 }
