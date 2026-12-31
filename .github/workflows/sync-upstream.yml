@@ -1,0 +1,258 @@
+name: Sync Upstream & Auto Release
+
+on:
+  schedule:
+    # 每天北京时间 10:00 自动检查源项目 ashshay/hobo 更新
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: "即使上游仅更新文档，也强制重新打包发布（默认仅在代码/依赖变更时打包）"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync ashshay/hobo main
+    runs-on: ubuntu-latest
+    outputs:
+      synced: ${{ steps.merge.outputs.synced }}
+      should_release: ${{ steps.merge.outputs.should_release }}
+      release_tag: ${{ steps.merge.outputs.release_tag }}
+      release_notes: ${{ steps.merge.outputs.release_notes }}
+
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Sync upstream and merge cleanly
+        id: merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_BUILD: ${{ inputs.force_build || false }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/ashshay/hobo.git
+          git fetch upstream main --tags
+
+          UP_SHA="$(git rev-parse upstream/main)"
+          UP_SHORT="$(git rev-parse --short upstream/main)"
+          HEAD_SHA="$(git rev-parse HEAD)"
+
+          # 维护纯上游镜像分支 upstream-main（若上游改了 workflow 文件导致 GITHUB_TOKEN 无法推送则跳过，不阻断主流程）
+          if ! git push origin "upstream/main:refs/heads/upstream-main" --force 2>/tmp/mirror.err; then
+            echo "Warning: skipped updating upstream-main mirror:"
+            cat /tmp/mirror.err || true
+          fi
+
+          BEHIND="$(git rev-list --count HEAD..upstream/main)"
+          echo "Commits behind upstream/main: $BEHIND"
+          if [ "$BEHIND" -eq 0 ]; then
+            echo "Already up to date with upstream/main ($UP_SHORT)."
+            echo "synced=false" >> "$GITHUB_OUTPUT"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "release_tag=" >> "$GITHUB_OUTPUT"
+            echo "release_notes=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 汇总本次同步的上游提交说明（最多取最近 10 条）
+          UP_LOG="$(git log --no-merges --pretty=format:'- `%h` %s' HEAD..upstream/main | head -n 10)"
+
+          # 尝试合并上游，先不自动提交，以便处理版本/包配置和冲突检测
+          set +e
+          git merge --no-commit --no-ff upstream/main
+          MERGE_RC=$?
+          set -e
+
+          # 保留本仓库的 .github/workflows/，避免 GITHUB_TOKEN 因缺少 workflows 权限导致推送被拒
+          if git status --porcelain .github/workflows | grep -q .; then
+            git checkout HEAD -- .github/workflows
+            git add .github/workflows
+          fi
+
+          # 自动处理必变的版本号与 fork 更新源（pubspec.yaml / lib/data/update.dart）
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          def show_file(rev, path):
+              return subprocess.check_output(["git", "show", f"{rev}:{path}"], text=True)
+
+          def parse_ver(yaml_text):
+              m = re.search(r'^version:\s*(\d+\.\d+\.\d+)(?:-fix\.(\d+))?(?:-[0-9A-Za-z.-]+)?\+(\d+)\s*$', yaml_text, re.M)
+              if not m:
+                  raise RuntimeError("Cannot parse version from pubspec.yaml")
+              return m.group(1), (int(m.group(2)) if m.group(2) else 0), int(m.group(3))
+
+          our_pub = show_file("HEAD", "pubspec.yaml")
+          up_pub = show_file("upstream/main", "pubspec.yaml")
+          our_base, our_fix, our_build = parse_ver(our_pub)
+          up_base, _, up_build = parse_ver(up_pub)
+
+          existing_tags = subprocess.check_output(
+              ["git", "tag", "-l", f"v{up_base}-fix.*"], text=True
+          ).splitlines()
+          max_tag_fix = 0
+          for t in existing_tags:
+              m = re.match(rf'^v{re.escape(up_base)}-fix\.(\d+)$', t.strip())
+              if m:
+                  max_tag_fix = max(max_tag_fix, int(m.group(1)))
+
+          next_build = max(our_build, up_build) + 1
+          up_version_changed = up_base != our_base
+          base_fix = 0 if up_version_changed else our_fix
+          next_fix = max(base_fix, max_tag_fix) + 1
+          next_display = f"{up_base}-fix.{next_fix}"
+          next_version = f"{next_display}+{next_build}"
+
+          # 1. pubspec.yaml: 采用上游最新依赖定义，仅写入我们的版本号
+          resolved_pub = re.sub(
+              r'^version:\s*.*$',
+              f'version: {next_version}',
+              up_pub,
+              count=1,
+              flags=re.M,
+          )
+          Path("pubspec.yaml").write_text(resolved_pub, encoding="utf-8", newline="\n")
+          subprocess.check_call(["git", "add", "pubspec.yaml"])
+
+          # 2. lib/data/update.dart: 若冲突或需同步版本号，基于上游代码重放 owner 与回退版本号
+          conflicts = set(
+              subprocess.check_output(
+                  ["git", "diff", "--name-only", "--diff-filter=U"], text=True
+              ).splitlines()
+          )
+          update_path = Path("lib/data/update.dart")
+          if "lib/data/update.dart" in conflicts:
+              src = show_file("upstream/main", "lib/data/update.dart")
+          else:
+              src = update_path.read_text(encoding="utf-8")
+
+          src = re.sub(
+              r"(static const owner\s*=\s*')[^']+(';)",
+              r"\1co-ai\2",
+              src,
+              count=1,
+          )
+          src = re.sub(
+              r"(static const _fallbackDisplayVersion\s*=\s*')[^']+(';)",
+              rf"\g<1>{next_display}\2",
+              src,
+              count=1,
+          )
+          src = re.sub(
+              r"(static const _fallbackBuildNumber\s*=\s*')[^']+(';)",
+              rf"\g<1>{next_build}\2",
+              src,
+              count=1,
+          )
+          update_path.write_text(src, encoding="utf-8", newline="\n")
+          subprocess.check_call(["git", "add", "lib/data/update.dart"])
+
+          Path("/tmp/next_meta.env").write_text(
+              f"NEXT_DISPLAY={next_display}\n"
+              f"NEXT_BUILD={next_build}\n"
+              f"NEXT_TAG=v{next_display}\n"
+              f"UP_VERSION_CHANGED={'true' if up_version_changed else 'false'}\n",
+              encoding="utf-8",
+          )
+          PY
+
+          # 检查是否仍有未解决的代码冲突
+          REMAINING="$(git diff --name-only --diff-filter=U)"
+          if [ -n "$REMAINING" ]; then
+            echo "Merge conflicts detected:"
+            echo "$REMAINING"
+            git merge --abort || true
+
+            CONFLICT_LIST="$(printf '%s\n' "$REMAINING" | sed 's/^/- `/' | sed 's/$/`/')"
+            ISSUE_TITLE="上游同步存在代码冲突 (${UP_SHORT})"
+            ISSUE_BODY=$(cat <<EOF
+          自动同步源项目 \`ashshay/hobo\`（\`${UP_SHORT}\`）到 \`co-ai/hobo:main\` 时出现代码冲突，已安全中止本次自动合并（\`main\` 分支未受影响）。
+
+          ### 冲突文件
+          ${CONFLICT_LIST}
+
+          ### 本次上游新增提交
+          ${UP_LOG}
+
+          ### 处理建议
+          可以把本 Issue 链接直接发给 AI 助手解决冲突并发布新版 APK。
+          EOF
+          )
+            EXISTING="$(gh issue list --state open --search "上游同步存在代码冲突 (${UP_SHORT}) in:title" --json number --jq '.[0].number // empty')"
+            if [ -z "$EXISTING" ]; then
+              gh issue create --title "$ISSUE_TITLE" --body "$ISSUE_BODY"
+            else
+              echo "Conflict issue #$EXISTING already exists."
+            fi
+
+            echo "synced=false" >> "$GITHUB_OUTPUT"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "release_tag=" >> "$GITHUB_OUTPUT"
+            echo "release_notes=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 判断是否需要触发自动打包（上游版本升级、代码/资源/Android 配置有变更，或手动勾选 force_build）
+          source /tmp/next_meta.env
+          CODE_CHANGED=false
+          if [ "$FORCE_BUILD" = "true" ] || [ "$UP_VERSION_CHANGED" = "true" ] || git diff --cached --name-only -- lib/ android/ assets/ packages/ pubspec.yaml pubspec.lock | grep -vqE '^(pubspec\.yaml|lib/data/update\.dart)$'; then
+            CODE_CHANGED=true
+          fi
+
+          # 如果只是文档/工作流更新且不强制发包，还原版本号改动，仍提交合并记录避免重复检查
+          if [ "$CODE_CHANGED" != "true" ]; then
+            git checkout HEAD -- pubspec.yaml lib/data/update.dart
+            git add pubspec.yaml lib/data/update.dart
+          fi
+
+          git commit --allow-empty -m "chore: sync upstream ashshay/hobo (${UP_SHORT})"
+          git push origin main
+
+          if [ "$CODE_CHANGED" = "true" ]; then
+            git tag -a "$NEXT_TAG" -m "Hobo Fix $NEXT_TAG (sync upstream $UP_SHORT)"
+            git push origin "$NEXT_TAG"
+            echo "synced=true" >> "$GITHUB_OUTPUT"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "release_tag=$NEXT_TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "synced=true" >> "$GITHUB_OUTPUT"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "release_tag=" >> "$GITHUB_OUTPUT"
+          fi
+
+          {
+            echo "release_notes<<EOF_NOTES"
+            echo "$UP_LOG"
+            echo "EOF_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
+  build_and_release:
+    name: Build & Publish Android arm64 APK
+    needs: sync
+    if: needs.sync.outputs.should_release == 'true' && needs.sync.outputs.release_tag != ''
+    uses: ./.github/workflows/android.yml
+    with:
+      release_tag: ${{ needs.sync.outputs.release_tag }}
+      release_notes: ${{ needs.sync.outputs.release_notes }}
+    secrets: inherit

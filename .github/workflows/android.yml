@@ -4,12 +4,24 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Release tag to checkout and publish (e.g. v2.1.6-fix.1)"
+        required: false
+        type: string
+        default: ""
+      release_notes:
+        description: "Optional extra release notes markdown"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
 
 concurrency:
-  group: android-${{ github.ref }}
+  group: android-${{ inputs.release_tag || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -24,6 +36,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
 
       - name: Set up Java
         uses: actions/setup-java@v5
@@ -110,19 +124,34 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Prepare release metadata
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          cat > release_notes.md <<EOF
+          ### 更新内容
+          - 同步上游 \`ashshay/hobo\` 最新代码，并保留个人定制与冷启动直达上次分组修复。
+          - 共存版独立包名 \`com.hobo.app.fix\`（应用名 \`Hobo Fix\`），使用固定签名构建，支持覆盖安装本仓库此前发布版本。
+
+          - 架构：\`arm64-v8a\`
+          - 版本：\`${APP_VERSION}\`
+          EOF
+          if [ -n "${INPUT_NOTES:-}" ]; then
+            printf '\n### 上游同步摘要\n%s\n' "$INPUT_NOTES" >> release_notes.md
+          fi
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         with:
-          name: "Hobo Fix ${{ github.ref_name }}"
-          body: |
-            ### 更新内容
-            - 修复冷启动时先加载「关注」再跳转到上次选中分组的问题：本地按账号缓存关注分组，冷启动首帧直接显示上次使用的分组，不再经过关注页跳转。
-            - 共存版独立包名 `com.hobo.app.fix`（应用名 `Hobo Fix`），可与源版同时安装；支持从源版「设置 → 数据与缓存 → 备份与恢复」导入备份。
-            - 使用仓库专属固定签名证书构建，后续 `co-ai/hobo` 发布的新版本可直接覆盖安装。
-
-            - 架构：`arm64-v8a`
-            - 版本：`${{ env.APP_VERSION }}`
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "Hobo Fix ${{ env.RELEASE_TAG }}"
+          body_path: release_notes.md
           files: |
             ${{ env.APK_NAME }}
             ${{ env.APK_NAME }}.sha256
