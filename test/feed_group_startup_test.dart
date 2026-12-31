@@ -103,9 +103,14 @@ void main() {
     tags = FollowTags(store);
   });
 
-  tearDown(() async {
-    await store.flushWrites();
-    if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+  tearDown(() {
+    if (tmp.existsSync()) {
+      try {
+        tmp.deleteSync(recursive: true);
+      } on FileSystemException {
+        // 异步落盘尚未结束时忽略临时目录清理竞争。
+      }
+    }
   });
 
   test('Store 按账号持久化关注分组并支持重新打开与清空', () async {
