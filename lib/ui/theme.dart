@@ -45,9 +45,6 @@ int accentArgbAt(int configured, {required bool dark, DateTime? now}) {
   return configured | 0xFF000000;
 }
 
-Color accentColorAt(int configured, {required bool dark, DateTime? now}) =>
-    Color(accentArgbAt(configured, dark: dark, now: now));
-
 /// HSV → 0xAARRGGBB；[hue] 接受任意实数，会规整到一圈之内。
 ///
 /// 调色盘滑杆与色相循环共用这一份实现：两条路径取出来的颜色必须是同一个算法，
@@ -285,21 +282,11 @@ extension HoboColors on BuildContext {
 
   Color get ink => scheme.onSurface;
 
-  Color get inkSecondary => scheme.onSurfaceVariant;
-
-  Color get inkTertiary => scheme.onSurfaceVariant.withValues(alpha: 0.7);
-
   Color get accent => scheme.primary;
 
   Color get danger => scheme.error;
 
   Color get success => const Color(0xFF30D158);
-
-  Color get cardFill => surfaceLevel.next.colorOf(scheme);
-
-  Color get cardPressed => surfaceLevel.next.next.colorOf(scheme);
-
-  Color get pageFill => SurfaceLevel.page.colorOf(scheme);
 
   bool get isDark => scheme.brightness == Brightness.dark;
 }

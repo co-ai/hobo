@@ -63,6 +63,13 @@ class Store {
   /// 按文件名串行化的异步落盘队列：写入立即更新内存，实际磁盘 I/O 不阻塞 UI 线程。
   final Map<String, Future<void>> _writeQueues = {};
 
+  /// O(1) 收藏 ID 索引，避免每次 `isFavorite` 深拷贝整个 `favorites.json`。
+  Set<String>? _favoriteIdIndex;
+
+  /// 已由 [persistDraftImages] 落盘但尚未挂入 `drafts.json` 的图片路径，
+  /// 防止早先排队的异步 `_pruneOrphanDraftImages` 误删刚写入的新草稿图片。
+  final Set<String> _protectedDraftImages = <String>{};
+
   File _file(String name) => File(p.join(_dir.path, name));
 
   Object? _readJson(String name) {
@@ -97,6 +104,7 @@ class Store {
 
   void _write(String name, Object value, {bool flush = false}) {
     _cache[name] = value;
+    if (name == 'favorites.json') _favoriteIdIndex = null;
     final String encoded;
     try {
       encoded = jsonEncode(value);
@@ -127,17 +135,32 @@ class Store {
     if (raw is! List) return const [];
     final out = <Map<String, dynamic>>[];
     for (final item in raw) {
-      if (item is Map) {
+      if (item is Map<String, dynamic>) {
+        out.add(item);
+      } else if (item is Map) {
         out.add({for (final e in item.entries) e.key.toString(): e.value});
       }
     }
     return out;
   }
 
-  Map<String, dynamic> _readObject(String name) {
+  Map<String, dynamic> _readObjectRaw(String name) {
     final raw = _readJson(name);
-    if (raw is! Map) return <String, dynamic>{};
-    return {for (final e in raw.entries) e.key.toString(): e.value};
+    if (raw is Map<String, dynamic>) return raw;
+    if (raw is Map) {
+      final normalized = {
+        for (final e in raw.entries) e.key.toString(): e.value,
+      };
+      _cache[name] = normalized;
+      return normalized;
+    }
+    return const <String, dynamic>{};
+  }
+
+  Map<String, dynamic> _readObject(String name) {
+    final raw = _readObjectRaw(name);
+    if (raw.isEmpty) return <String, dynamic>{};
+    return Map<String, dynamic>.of(raw);
   }
 
   // ---- 会话 ----
@@ -196,49 +219,6 @@ class Store {
     }, flush: true);
   }
 
-  void saveClientSession({
-    required String uid,
-    required String gsid,
-    required String cookie,
-    required String accessToken,
-    required int expires,
-    Map<String, String>? cookies,
-    int? gsidAt,
-  }) {
-    _write('session.json', {
-      'source': 'client',
-      'cookie': cookie,
-      'uid': uid,
-      'gsid': gsid,
-      'gsidAt': gsidAt ?? DateTime.now().millisecondsSinceEpoch,
-      'accessToken': accessToken,
-      'expires': expires,
-      'savedAt': DateTime.now().millisecondsSinceEpoch,
-      'loginType': 4,
-      'cookies': cookies ?? CookieVault.seed(cookie),
-    });
-  }
-
-  void updateClientSession({
-    required String gsid,
-    required String cookie,
-    required String accessToken,
-    required int expires,
-    Map<String, String>? cookies,
-  }) {
-    final o = _readObject('session.json');
-    if (o.isEmpty) return;
-    o['source'] = 'client';
-    o['cookie'] = cookie;
-    o['cookies'] = cookies ?? CookieVault.seed(cookie);
-    o['loginType'] = 4;
-    if (gsid.isNotEmpty) o['gsid'] = gsid;
-    o['gsidAt'] = DateTime.now().millisecondsSinceEpoch;
-    if (accessToken.isNotEmpty) o['accessToken'] = accessToken;
-    if (expires > 0) o['expires'] = expires;
-    _write('session.json', o);
-  }
-
   /// 只更新 cookie 表：网页端每次响应都可能滚动下发 `SUB` / `ALF`，收到就落盘，
   /// 同时把多域 cookie 同步写回对应账号记录，切号回来时不会丢 `.weibo.com` 等域。
   void updateCookies(Map<String, String> cookies) {
@@ -285,17 +265,6 @@ class Store {
     _enqueueDiskOp('session.json', () async {
       if (await file.exists()) await file.delete();
     });
-  }
-
-  /// 容器接口的 `i` 参数：15 位设备号，第一次生成后一直复用。
-  String deviceId() {
-    final saved = _readObject('device.json')['i']?.toString() ?? '';
-    if (saved.isNotEmpty) return saved;
-    final suffix =
-        1000000000000 + (DateTime.now().microsecondsSinceEpoch % 8999999999999);
-    final id = '86$suffix';
-    _write('device.json', {'i': id});
-    return id;
   }
 
   // ---- 访客身份 ----
@@ -389,13 +358,6 @@ class Store {
     if (changed) _write('accounts.json', out, flush: true);
   }
 
-  void removeAccount(String uid) {
-    _write('accounts.json', [
-      for (final o in _readArray('accounts.json'))
-        if (o['uid']?.toString() != uid) o,
-    ], flush: true);
-  }
-
   // ---- 草稿 ----
 
   Directory _draftImagesDir() => Directory(p.join(_dir.path, 'draft_images'));
@@ -467,6 +429,7 @@ class Store {
       if (item.bytes.isEmpty) continue;
       final ext = _draftImageExt(item.mime, existingPath);
       final target = File(p.join(dir.path, 'draft_${stamp}_$i.$ext'));
+      _protectedDraftImages.add(p.normalize(target.path));
       await target.writeAsBytes(item.bytes, flush: true);
       out.add(target.path);
     }
@@ -551,6 +514,9 @@ class Store {
       }
       out.add(o);
     }
+    for (final path in cleanImages) {
+      _protectedDraftImages.remove(p.normalize(path));
+    }
     _write('drafts.json', out, flush: true);
     _pruneOrphanDraftImages(out);
     return true;
@@ -566,6 +532,7 @@ class Store {
   }
 
   void clearDrafts() {
+    _protectedDraftImages.clear();
     _write('drafts.json', const <Object>[], flush: true);
     _pruneOrphanDraftImages(const []);
   }
@@ -620,9 +587,9 @@ class Store {
     _write('drafts.json', out, flush: true);
   }
 
-  void _pruneOrphanDraftImages(List<Map<String, dynamic>> drafts) {
+  Set<String> _liveDraftImagePaths() {
     final keep = <String>{};
-    for (final o in drafts) {
+    for (final o in _readArray('drafts.json')) {
       final raw = o['images'];
       if (raw is! List) continue;
       for (final item in raw) {
@@ -630,12 +597,20 @@ class Store {
         if (s.isNotEmpty) keep.add(p.normalize(s));
       }
     }
+    return keep;
+  }
+
+  void _pruneOrphanDraftImages(List<Map<String, dynamic>> _) {
     final dir = _draftImagesDir();
     _enqueueDiskOp('drafts.json', () async {
       if (!await dir.exists()) return;
       await for (final entity in dir.list()) {
         if (entity is! File) continue;
-        if (!keep.contains(p.normalize(entity.path))) {
+        final norm = p.normalize(entity.path);
+        // Re-check live drafts + in-flight protected set right before delete so
+        // an earlier queued prune can never remove an image added afterwards.
+        if (!_liveDraftImagePaths().contains(norm) &&
+            !_protectedDraftImages.contains(norm)) {
           try {
             await entity.delete();
           } on Object {
@@ -737,7 +712,21 @@ class Store {
 
   bool isFavorite(String id) {
     if (id.isEmpty) return false;
-    return _readArray('favorites.json').any((o) => o['id']?.toString() == id);
+    var index = _favoriteIdIndex;
+    if (index == null) {
+      index = <String>{};
+      final raw = _readJson('favorites.json');
+      if (raw is List) {
+        for (final item in raw) {
+          if (item is Map) {
+            final itemId = item['id']?.toString();
+            if (itemId != null && itemId.isNotEmpty) index.add(itemId);
+          }
+        }
+      }
+      _favoriteIdIndex = index;
+    }
+    return index.contains(id);
   }
 
   void addFavorite(Status status) {
@@ -809,14 +798,15 @@ class Store {
 
   Map<String, dynamic> _readFollowTags() => _readObject('follows.json');
 
-  bool hasFollowTag(String uid) => _readFollowTags().containsKey(uid);
+  bool hasFollowTag(String uid) =>
+      _readObjectRaw('follows.json').containsKey(uid);
 
   FollowTag? followTag(String uid) =>
-      FollowTag.of(_readFollowTags()[uid]?.toString());
+      FollowTag.of(_readObjectRaw('follows.json')[uid]?.toString());
 
   Map<String, FollowTag> followTags() {
     final out = <String, FollowTag>{};
-    for (final entry in _readFollowTags().entries) {
+    for (final entry in _readObjectRaw('follows.json').entries) {
       final tag = FollowTag.of(entry.value?.toString());
       if (tag != null) out[entry.key] = tag;
     }
@@ -1034,7 +1024,7 @@ class Store {
   // ---- 私信已读 ----
 
   String chatSeen(String uid) =>
-      _readObject('chat-seen.json')[uid]?.toString() ?? '';
+      _readObjectRaw('chat-seen.json')[uid]?.toString() ?? '';
 
   void markChatSeen(String uid, String token) {
     if (uid.isEmpty || token.isEmpty) return;
@@ -1244,18 +1234,10 @@ class Store {
 
   // ---- 私信单会话免打扰 ----
 
-  Set<String> mutedChats() {
-    final root = _readObject('chat_mutes.json');
-    return {
-      for (final entry in root.entries)
-        if (entry.value == true && entry.key.isNotEmpty) entry.key,
-    };
-  }
-
   bool isChatMuted(String key) {
     final clean = key.trim();
     if (clean.isEmpty) return false;
-    return _readObject('chat_mutes.json')[clean] == true;
+    return _readObjectRaw('chat_mutes.json')[clean] == true;
   }
 
   void setChatMuted(String key, bool muted) {

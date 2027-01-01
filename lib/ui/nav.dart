@@ -85,11 +85,3 @@ Future<T?> openDetail<T>(
   }
   return pushPage<T>(context, page, dragBack: dragBack);
 }
-
-/// 打开一个底部弹层。
-Future<T?> openSheet<T>(BuildContext context, WidgetBuilder builder) =>
-    showSheet<T>(context: context, builder: builder);
-
-/// 弹一个浮层对话框。
-Future<T?> openDialog<T>(BuildContext context, Widget child) =>
-    showFloatingDialog<T>(context: context, child: child);

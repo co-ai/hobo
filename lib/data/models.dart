@@ -1087,11 +1087,14 @@ class VoteInfo {
   bool get hasVoted => parted || options.any((o) => o.selected);
 }
 
+final _voteIdQueryPattern = RegExp(r'vote_id=([0-9a-zA-Z_\-]+)');
+final _voteIdPagePattern = RegExp(r'231716([0-9a-zA-Z_\-]+)');
+
 String? extractVoteId(String? text) {
   if (text == null || text.trim().isEmpty) return null;
-  final byQuery = RegExp(r'vote_id=([0-9a-zA-Z_\-]+)').firstMatch(text);
+  final byQuery = _voteIdQueryPattern.firstMatch(text);
   if (byQuery != null) return byQuery[1];
-  final byPage = RegExp(r'231716([0-9a-zA-Z_\-]+)').firstMatch(text);
+  final byPage = _voteIdPagePattern.firstMatch(text);
   if (byPage != null) return byPage[1];
   return null;
 }
@@ -1744,7 +1747,7 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
       titleText.contains('快转');
   final fastRepostUser = firstNonEmpty([
     o.str('hobo_fast_repost_user'),
-    if (isFastRepost) titleText.replaceAll(RegExp(r'快转了?$'), '').trim(),
+    if (isFastRepost) titleText.replaceAll(_fastRepostTailPattern, '').trim(),
   ]);
 
   final editCount = o.intOf('edit_count', o.intOf('editCount'));
@@ -1755,6 +1758,8 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
       o.boolean('edited') ||
       o.boolean('is_edit') ||
       o.boolean('isEdit');
+  final rawReads =
+      o['reads_count'] ?? o['read_count'] ?? o['readsCount'] ?? o['reads'];
 
   return Status(
     id: id,
@@ -1769,10 +1774,7 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
     reposts: o.intOf('reposts_count'),
     comments: o.intOf('comments_count'),
     attitudes: o.intOf('attitudes_count'),
-    reads: o.count(
-      'reads_count',
-      o.count('read_count', o.count('readsCount', o.count('reads'))),
-    ),
+    reads: rawReads == null ? 0 : jCount(rawReads),
     liked: o.boolean('liked'),
     favorited: o.boolean('favorited'),
     region: o.str('region_name'),
@@ -3164,15 +3166,6 @@ enum HotBoard {
 
   final String label;
   final String filterType;
-
-  String get singleTitle => label.endsWith('热搜') ? label : '$label热搜';
-
-  static HotBoard? fromFilterType(String key) {
-    for (final board in values) {
-      if (board.filterType == key) return board;
-    }
-    return null;
-  }
 }
 
 class TopicItem {
@@ -3681,8 +3674,6 @@ class Draft {
 
   /// 评论是否勾选「同时转发」，或转发是否勾选「同时评论」。
   final bool alsoForwardOrComment;
-
-  bool get isCompose => kind == DraftKind.compose;
 }
 
 class HistoryItem {
@@ -4191,12 +4182,24 @@ bool isRelativeWeiboTime(String? raw) {
   return DateTime.now().millisecondsSinceEpoch - millis < 86400000;
 }
 
+final _fastRepostTailPattern = RegExp(r'快转了?$');
+final _relativeAgePattern = RegExp(r'^(\d+)\s*(秒|分钟|小时|天)前$');
+final _relativeDayPattern = RegExp(r'^(今天|昨天|前天)\s*(\d{1,2}):(\d{2})$');
+final _monthDayPattern = RegExp(r'^(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?$');
+final _fullDatePattern = RegExp(
+  r'^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$',
+);
+final _whitespacePattern = RegExp(r'\s+');
+final _articleColonPattern = RegExp(r'(?:1022:)?(230940\d+)');
+final _articleIdParamPattern = RegExp(r'[?&]id=(\d{6,})');
+final _articlePathPattern = RegExp(r'/article/m/show/id/(\d{6,})');
+
 /// `刚刚` / `N秒前` / `N分钟前` / `N小时前` / `今天 10:23` / `11-19 10:23`。
 DateTime? _parseRelativeWeiboDate(String text) {
   final now = DateTime.now();
   if (text == '刚刚' || text == '现在') return now;
 
-  final relative = RegExp(r'^(\d+)\s*(秒|分钟|小时|天)前$').firstMatch(text);
+  final relative = _relativeAgePattern.firstMatch(text);
   if (relative != null) {
     final value = int.tryParse(relative[1]!) ?? 0;
     final unit = switch (relative[2]) {
@@ -4208,7 +4211,7 @@ DateTime? _parseRelativeWeiboDate(String text) {
     return now.subtract(unit);
   }
 
-  final day = RegExp(r'^(今天|昨天|前天)\s*(\d{1,2}):(\d{2})$').firstMatch(text);
+  final day = _relativeDayPattern.firstMatch(text);
   if (day != null) {
     final back = switch (day[1]) {
       '昨天' => 1,
@@ -4229,8 +4232,7 @@ DateTime? _parseRelativeWeiboDate(String text) {
     );
   }
 
-  final monthDay = RegExp(r'^(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?$')
-      .firstMatch(text);
+  final monthDay = _monthDayPattern.firstMatch(text);
   if (monthDay != null) {
     final month = int.parse(monthDay[1]!);
     final dayOfMonth = int.parse(monthDay[2]!);
@@ -4244,9 +4246,7 @@ DateTime? _parseRelativeWeiboDate(String text) {
     return date;
   }
 
-  final full = RegExp(
-    r'^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$',
-  ).firstMatch(text);
+  final full = _fullDatePattern.firstMatch(text);
   if (full != null) {
     return DateTime(
       int.parse(full[1]!),
@@ -4276,7 +4276,7 @@ const _months = {
 };
 
 DateTime? _parseWeiboDate(String text) {
-  final parts = text.split(RegExp(r'\s+'));
+  final parts = text.split(_whitespacePattern);
   if (parts.length < 6) return null;
   // Mon Nov 17 10:23:45 +0800 2025
   final month = _months[parts[1].toLowerCase()];
@@ -4307,11 +4307,11 @@ String extractArticleId(String rawUrl, [String objectId = '']) {
   for (final source in [objectId, rawUrl]) {
     final trimmed = source.trim();
     if (trimmed.isEmpty) continue;
-    final colonMatch = RegExp(r'(?:1022:)?(230940\d+)').firstMatch(trimmed);
+    final colonMatch = _articleColonPattern.firstMatch(trimmed);
     if (colonMatch != null) return colonMatch.group(1)!;
-    final idParam = RegExp(r'[?&]id=(\d{6,})').firstMatch(trimmed);
+    final idParam = _articleIdParamPattern.firstMatch(trimmed);
     if (idParam != null) return idParam.group(1)!;
-    final pathId = RegExp(r'/article/m/show/id/(\d{6,})').firstMatch(trimmed);
+    final pathId = _articlePathPattern.firstMatch(trimmed);
     if (pathId != null) return pathId.group(1)!;
   }
   return '';

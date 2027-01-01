@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
@@ -808,6 +807,12 @@ class StatusListState extends State<StatusList> {
   bool _loadMoreQueued = false;
   final Set<String> _expandedCollapsedIds = {};
   List<Status> _lastVisibleItems = const [];
+  int _controllerRev = 0;
+  int _cachedRev = -1;
+  BlockMatcher? _cachedMatcher;
+  FeedController? _cachedController;
+  List<Status> _cachedVisibleItems = const [];
+  Map<String, BlockEvalResult> _cachedEvalMap = const {};
 
   /// 扁平列表的长按高亮：按下约 120ms 才亮，滑动超过 10px 立刻取消。
   Timer? _pressDelay;
@@ -970,6 +975,7 @@ class StatusListState extends State<StatusList> {
   }
 
   void _onChanged() {
+    _controllerRev++;
     if (mounted) setState(() {});
   }
 
@@ -1022,9 +1028,18 @@ class StatusListState extends State<StatusList> {
       }
     }
     final List<Status> visibleItems;
-    final evalMap = <String, BlockEvalResult>{};
-    if (matcher.isActive) {
+    final Map<String, BlockEvalResult> evalMap;
+    if (!matcher.isActive) {
+      visibleItems = controller.items;
+      evalMap = const {};
+    } else if (identical(_cachedController, controller) &&
+        identical(_cachedMatcher, matcher) &&
+        _cachedRev == _controllerRev) {
+      visibleItems = _cachedVisibleItems;
+      evalMap = _cachedEvalMap;
+    } else {
       final filtered = <Status>[];
+      final nextEvalMap = <String, BlockEvalResult>{};
       for (final status in controller.items) {
         final eval = matcher.evaluateStatus(status);
         if (eval.shouldHide) {
@@ -1037,13 +1052,17 @@ class StatusListState extends State<StatusList> {
           blockList.recordHit(eval.ruleId!, status.id);
         }
         if (status.id.isNotEmpty && eval.action != null) {
-          evalMap[status.id] = eval;
+          nextEvalMap[status.id] = eval;
         }
         filtered.add(status);
       }
+      _cachedController = controller;
+      _cachedMatcher = matcher;
+      _cachedRev = _controllerRev;
+      _cachedVisibleItems = filtered;
+      _cachedEvalMap = nextEvalMap;
       visibleItems = filtered;
-    } else {
-      visibleItems = controller.items;
+      evalMap = nextEvalMap;
     }
     _lastVisibleItems = visibleItems;
     if (controller.loading && controller.items.isEmpty && !hasHeader) {

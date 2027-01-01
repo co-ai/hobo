@@ -246,27 +246,6 @@ class StatusCard extends StatelessWidget {
               ),
             ),
           ],
-          if (translatedText != null && translatedText!.trim().isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: ShapeDecoration(
-                color: context.colorScheme.primaryContainer.withValues(
-                  alpha: 0.35,
-                ),
-                shape: AppShape.all(context.corner(AppCorner.sm)),
-              ),
-              child: Text(
-                translatedText!.trim(),
-                style: AppTextStyle.footnote.of(context).copyWith(
-                  fontSize: 13.5,
-                  height: 1.45,
-                  color: context.colorScheme.onSurface,
-                ),
-              ),
-            ),
-          ],
           if (displayMedia.isNotEmpty) ...[
             const SizedBox(height: 10),
             StatusMediaView(
@@ -1255,13 +1234,13 @@ class _SinglePic extends StatelessWidget {
                 const Positioned(
                   right: 8,
                   top: 8,
-                  child: _LiveBadge(),
+                  child: _MediaCornerBadge('LIVE'),
                 )
               else if (pic.isGif)
                 const Positioned(
                   right: 8,
                   top: 8,
-                  child: _GifBadge(),
+                  child: _MediaCornerBadge('GIF'),
                 ),
               ?overlay,
             ],
@@ -1285,8 +1264,10 @@ class _SinglePic extends StatelessWidget {
   }
 }
 
-class _LiveBadge extends StatelessWidget {
-  const _LiveBadge();
+class _MediaCornerBadge extends StatelessWidget {
+  const _MediaCornerBadge(this.label);
+
+  final String label;
 
   @override
   Widget build(BuildContext context) {
@@ -1297,30 +1278,7 @@ class _LiveBadge extends StatelessWidget {
         shape: AppShape.full,
       ),
       child: Text(
-        'LIVE',
-        style: AppTextStyle.caption2.of(context).copyWith(
-          fontSize: 9,
-          fontWeight: FontWeight.w700,
-          color: const Color(0xFFFFFFFF),
-        ),
-      ),
-    );
-  }
-}
-
-class _GifBadge extends StatelessWidget {
-  const _GifBadge();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: const ShapeDecoration(
-        color: Color(0x99000000),
-        shape: AppShape.full,
-      ),
-      child: Text(
-        'GIF',
+        label,
         style: AppTextStyle.caption2.of(context).copyWith(
           fontSize: 9,
           fontWeight: FontWeight.w700,
@@ -1400,13 +1358,13 @@ class _PicTile extends StatelessWidget {
                 const Positioned(
                   right: 6,
                   top: 6,
-                  child: _LiveBadge(),
+                  child: _MediaCornerBadge('LIVE'),
                 )
               else if (pic.isGif)
                 const Positioned(
                   right: 6,
                   top: 6,
-                  child: _GifBadge(),
+                  child: _MediaCornerBadge('GIF'),
                 ),
               ?overlay,
             ],
@@ -2235,7 +2193,7 @@ class _UnifiedPicTile extends StatelessWidget {
             const Positioned(
               right: 5,
               top: 5,
-              child: _LiveBadge(),
+              child: _MediaCornerBadge('LIVE'),
             ),
           if (overflowLabel != null) _OverflowOverlay(label: overflowLabel!),
         ],
@@ -3313,10 +3271,23 @@ class _PaidTag extends StatelessWidget {
   }
 }
 
-class _LiveCardBlock extends StatelessWidget {
-  const _LiveCardBlock({required this.card, this.onTap});
+class _RichRowCard extends StatelessWidget {
+  const _RichRowCard({
+    required this.leading,
+    required this.title,
+    required this.subtitle,
+    this.titleMaxLines = 2,
+    this.subtitleGap = 3,
+    this.trailing,
+    this.onTap,
+  });
 
-  final LiveCardInfo card;
+  final Widget leading;
+  final String title;
+  final String subtitle;
+  final int titleMaxLines;
+  final double subtitleGap;
+  final Widget? trailing;
   final VoidCallback? onTap;
 
   @override
@@ -3329,82 +3300,26 @@ class _LiveCardBlock extends StatelessWidget {
       onPressed: onTap,
       child: Row(
         children: [
-          if (card.cover.isNotEmpty)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(context.corner(AppCorner.sm)),
-              child: SizedBox(
-                width: 96,
-                height: 60,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    RemoteImage(url: card.cover, width: 96, height: 60),
-                    Positioned(
-                      left: 4,
-                      top: 4,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1.5,
-                        ),
-                        decoration: ShapeDecoration(
-                          color: card.isLive
-                              ? const Color(0xFFE53935)
-                              : const Color(0x99000000),
-                          shape: AppShape.full,
-                        ),
-                        child: Text(
-                          card.statusLabel,
-                          style: const TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFFFFFFFF),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            )
-          else
-            Container(
-              width: 48,
-              height: 48,
-              alignment: Alignment.center,
-              decoration: ShapeDecoration(
-                color: card.isLive
-                    ? const Color(0x26E53935)
-                    : scheme.surfaceContainerHighest,
-                shape: AppShape.all(context.corner(AppCorner.sm)),
-              ),
-              child: GlyphIcon(
-                HoboGlyphs.play,
-                size: 20,
-                color: card.isLive
-                    ? const Color(0xFFE53935)
-                    : scheme.onSurfaceVariant,
-              ),
-            ),
+          leading,
           const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  card.title,
-                  maxLines: 2,
+                  title,
+                  maxLines: titleMaxLines,
                   overflow: TextOverflow.ellipsis,
                   style: AppTextStyle.subheadline.of(context).copyWith(
                     fontWeight: FontWeight.w600,
                     color: scheme.onSurface,
                   ),
                 ),
-                const SizedBox(height: 3),
+                SizedBox(height: subtitleGap),
                 Text(
-                  card.viewerCount > 0
-                      ? '${card.statusLabel} · ${formatCount(card.viewerCount)} 人观看'
-                      : card.statusLabel,
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: AppTextStyle.caption1.of(context).copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -3412,8 +3327,85 @@ class _LiveCardBlock extends StatelessWidget {
               ],
             ),
           ),
+          ?trailing,
         ],
       ),
+    );
+  }
+}
+
+class _LiveCardBlock extends StatelessWidget {
+  const _LiveCardBlock({required this.card, this.onTap});
+
+  final LiveCardInfo card;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final leading = card.cover.isNotEmpty
+        ? ClipRRect(
+            borderRadius: BorderRadius.circular(context.corner(AppCorner.sm)),
+            child: SizedBox(
+              width: 96,
+              height: 60,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  RemoteImage(url: card.cover, width: 96, height: 60),
+                  Positioned(
+                    left: 4,
+                    top: 4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1.5,
+                      ),
+                      decoration: ShapeDecoration(
+                        color: card.isLive
+                            ? const Color(0xFFE53935)
+                            : const Color(0x99000000),
+                        shape: AppShape.full,
+                      ),
+                      child: Text(
+                        card.statusLabel,
+                        style: const TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFFFFFFFF),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+        : Container(
+            width: 48,
+            height: 48,
+            alignment: Alignment.center,
+            decoration: ShapeDecoration(
+              color: card.isLive
+                  ? const Color(0x26E53935)
+                  : scheme.surfaceContainerHighest,
+              shape: AppShape.all(context.corner(AppCorner.sm)),
+            ),
+            child: GlyphIcon(
+              HoboGlyphs.play,
+              size: 20,
+              color: card.isLive
+                  ? const Color(0xFFE53935)
+                  : scheme.onSurfaceVariant,
+            ),
+          );
+    return _RichRowCard(
+      leading: leading,
+      title: card.title,
+      subtitle: card.viewerCount > 0
+          ? '${card.statusLabel} · ${formatCount(card.viewerCount)} 人观看'
+          : card.statusLabel,
+      onTap: onTap,
     );
   }
 }
@@ -3430,69 +3422,40 @@ class _AudioCardBlock extends StatelessWidget {
     final dur = card.duration > Duration.zero
         ? '${card.duration.inMinutes}:${(card.duration.inSeconds % 60).toString().padLeft(2, '0')}'
         : '';
-    return PressSurface(
-      fill: scheme.surfaceContainerHigh.withValues(alpha: 0.55),
-      shape: AppShape.all(context.corner(AppCorner.md)),
-      padding: const EdgeInsets.all(10),
-      onPressed: onTap,
-      child: Row(
-        children: [
-          if (card.cover.isNotEmpty)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(context.corner(AppCorner.sm)),
-              child: RemoteImage(url: card.cover, width: 52, height: 52),
-            )
-          else
-            Container(
-              width: 52,
-              height: 52,
-              alignment: Alignment.center,
-              decoration: ShapeDecoration(
-                color: scheme.primary.withValues(alpha: 0.14),
-                shape: AppShape.all(context.corner(AppCorner.sm)),
-              ),
-              child: GlyphIcon(
-                HoboGlyphs.play,
-                size: 20,
-                color: scheme.primary,
-              ),
+    final leading = card.cover.isNotEmpty
+        ? ClipRRect(
+            borderRadius: BorderRadius.circular(context.corner(AppCorner.sm)),
+            child: RemoteImage(url: card.cover, width: 52, height: 52),
+          )
+        : Container(
+            width: 52,
+            height: 52,
+            alignment: Alignment.center,
+            decoration: ShapeDecoration(
+              color: scheme.primary.withValues(alpha: 0.14),
+              shape: AppShape.all(context.corner(AppCorner.sm)),
             ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  card.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTextStyle.subheadline.of(context).copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: scheme.onSurface,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  [
-                    if (card.artist.isNotEmpty) card.artist,
-                    if (dur.isNotEmpty) dur,
-                  ].join(' · '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTextStyle.caption1.of(context).copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
+            child: GlyphIcon(
+              HoboGlyphs.play,
+              size: 20,
+              color: scheme.primary,
             ),
-          ),
-          GlyphIcon(
-            Glyphs.chevronForward,
-            size: 16,
-            color: scheme.onSurfaceVariant,
-          ),
-        ],
+          );
+    return _RichRowCard(
+      leading: leading,
+      title: card.title,
+      titleMaxLines: 1,
+      subtitleGap: 2,
+      subtitle: [
+        if (card.artist.isNotEmpty) card.artist,
+        if (dur.isNotEmpty) dur,
+      ].join(' · '),
+      trailing: GlyphIcon(
+        Glyphs.chevronForward,
+        size: 16,
+        color: scheme.onSurfaceVariant,
       ),
+      onTap: onTap,
     );
   }
 }

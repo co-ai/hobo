@@ -14,6 +14,3 @@ Future<Directory> appDataDir() async {
   _cached = dir;
   return dir;
 }
-
-Future<File> appDataFile(String name) async =>
-    File('${(await appDataDir()).path}/$name');

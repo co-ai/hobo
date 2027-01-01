@@ -654,8 +654,6 @@ class Repo extends ChangeNotifier {
 
   bool isFavorited(String id) => id.isNotEmpty && localFavoriteIds[id] == true;
 
-  bool isDeleted(String id) => id.isNotEmpty && deletedStatusIds[id] == true;
-
   bool toggleLocalFavorite(Status status) {
     final nowFavorited = store.toggleFavorite(status);
     if (nowFavorited) {
@@ -949,17 +947,20 @@ class Repo extends ChangeNotifier {
             ),
       );
       if (renewed == null) return false;
-      final header = CookieVault.authHeader(renewed, 'm.weibo.cn');
-      if (!header.contains('SUB=')) return false;
-      final at = DateTime.now().millisecondsSinceEpoch;
-      store.updateCookies(renewed);
-      final record = store.sessionForRenewal();
-      if (record == null ||
-          (active.uid.isNotEmpty && record.uid != active.uid)) {
+      if ((CookieVault.cookieValue(renewed, 'm.weibo.cn', 'SUB') ?? '')
+          .isEmpty) {
         return false;
       }
+      final current = store.sessionForRenewal();
+      if (current == null ||
+          (active.uid.isNotEmpty && current.uid != active.uid)) {
+        return false;
+      }
+      final header = CookieVault.authHeader(renewed, 'm.weibo.cn');
+      final at = DateTime.now().millisecondsSinceEpoch;
+      store.updateCookies(renewed);
       store.markSessionRenewed(active.uid, at);
-      session = record.copyWith(
+      session = current.copyWith(
         cookie: header,
         cookies: renewed,
         renewedAt: at,
@@ -1073,24 +1074,6 @@ class Repo extends ChangeNotifier {
     _statusVoteIdCache.clear();
     _superTopicCheckInKey = '';
     _checkedInSuperTopics = <String>{};
-  }
-
-  Future<void> updateSession(
-    String cookie,
-    String uid, {
-    Map<String, String>? cookies,
-  }) async {
-    _lastHeartbeatAttemptAt = 0;
-    _injectedCookieSignature = '';
-    await resetAccountCaches();
-    settings.applyLocalMode(false);
-    final table = (cookies != null && cookies.isNotEmpty)
-        ? Map<String, String>.from(cookies)
-        : CookieVault.seed(cookie);
-    store.saveSession(cookie, uid: uid, cookies: table);
-    session = store.session();
-    await injectCookies(session?.cookies);
-    _notify();
   }
 
   Future<void> switchAccount(Account account) async {
@@ -4914,21 +4897,6 @@ class Repo extends ChangeNotifier {
     ];
   }
 
-  /// 取消一条定时待发微博。
-  Future<bool> cancelScheduledStatus(String id) async {
-    _loginCookie();
-    await _warmDesktopXsrf(_desktopCookie());
-    final root = await Api.postDesktopJson(
-      'https://weibo.com/ajax/statuses/schedule/cancel',
-      jsonEncode({'id': id}),
-      cookie: _desktopCookie(),
-      xsrfToken: _desktopXsrf().isEmpty ? null : _desktopXsrf(),
-      referer: 'https://weibo.com/',
-    );
-    if (root.intOf('ok', 0) == 1) return true;
-    throw ApiException(root.str('msg', '取消定时微博失败'));
-  }
-
   /// 撤回一条私信（仅自己 2 分钟内发出的消息）。
   Future<bool> recallDirectMessage(String msgId, {String gid = ''}) async {
     _loginCookie();
@@ -5363,8 +5331,6 @@ class Repo extends ChangeNotifier {
     );
     return parseNearbyPlaces(root);
   }
-
-  void clearLocalHistory() => store.clearHistory();
 }
 
 String _firstNonEmpty(List<String> values) {

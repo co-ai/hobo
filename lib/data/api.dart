@@ -14,6 +14,7 @@ import 'package:dio/io.dart';
 
 import 'cache_store.dart';
 import 'cookie_vault.dart';
+import 'links.dart';
 import 'native_http.dart';
 import '../platform_support.dart';
 
@@ -596,7 +597,7 @@ class Api {
   };
 
   static Future<String> resolveRedirect(String target, String? cookie) async {
-    var current = unwrapSinaUrlStatic(target) ?? target;
+    var current = unwrapSinaUrl(target) ?? target;
     for (var hop = 0; hop < 6; hop++) {
       if (!current.toLowerCase().startsWith('http://') &&
           !current.toLowerCase().startsWith('https://')) {
@@ -623,7 +624,7 @@ class Api {
                 location.contains('://')
             ? location
             : uri.resolve(location).toString();
-        final next = unwrapSinaUrlStatic(resolved) ?? resolved;
+        final next = unwrapSinaUrl(resolved) ?? resolved;
         if (next == current) return current;
         current = next;
       } on Object {
@@ -810,36 +811,5 @@ class Api {
         responseType: responseType,
       ),
     );
-  }
-
-  /// 拆 `sinaurl?u=` 包装：评论配图、@ 链接都靠它拿到真实地址。
-  static String? unwrapSinaUrlStatic(String raw) {
-    var url = raw.trim();
-    var changed = false;
-    for (var i = 0; i < 3; i++) {
-      final at = url.toLowerCase().indexOf('sinaurl?');
-      if (at < 0) break;
-      final query = url.substring(at + 'sinaurl?'.length);
-      String? target;
-      for (final part in query.split('&')) {
-        final index = part.indexOf('=');
-        final key = index < 0 ? part : part.substring(0, index);
-        if (key == 'u') {
-          target = index < 0 ? '' : part.substring(index + 1);
-          break;
-        }
-      }
-      if (target == null || target.isEmpty) break;
-      String decoded;
-      try {
-        decoded = Uri.decodeComponent(target);
-      } on Object {
-        decoded = target;
-      }
-      if (decoded.trim().isEmpty || decoded == url) break;
-      url = decoded;
-      changed = true;
-    }
-    return changed ? url : null;
   }
 }

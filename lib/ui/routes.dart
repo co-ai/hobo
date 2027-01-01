@@ -32,7 +32,6 @@ import 'pages/image_viewer_page.dart';
 import 'pages/library_pages.dart';
 import 'pages/login_page.dart';
 import 'pages/long_image_page.dart';
-import 'pages/messages_page.dart';
 import 'pages/nearby_page.dart';
 import 'pages/notice_center_page.dart';
 import 'pages/onboarding_page.dart';
@@ -450,10 +449,6 @@ void openChat(
       initialDraft: initialDraft,
     ),
   );
-}
-
-void openMessages(BuildContext context) {
-  pushPage(context, MessagesPage());
 }
 
 void openRelations(

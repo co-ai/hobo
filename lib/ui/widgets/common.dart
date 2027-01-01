@@ -1662,18 +1662,6 @@ Future<void> runGuarded(
   }
 }
 
-/// 延时弹出的轻提示，避免在 build 里直接开 banner。
-void scheduleToast(
-  BuildContext context,
-  String message, {
-  BannerLevel level = BannerLevel.info,
-}) {
-  WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (!context.mounted) return;
-    showHoboToast(context, message, level: level);
-  });
-}
-
 /// 0.5dp 的分隔线：prism 的 Divider 没有 color 参数，这里自己画一条。
 class _Hairline extends StatelessWidget {
   const _Hairline();

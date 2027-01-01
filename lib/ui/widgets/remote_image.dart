@@ -47,6 +47,9 @@ class _RemoteImageState extends State<RemoteImage> {
   bool _manualLoaded = false;
 
   Map<String, String>? _headers(BuildContext context, String targetUrl) {
+    if (!targetUrl.contains('weibo.com') && !targetUrl.contains('WEIBO.COM')) {
+      return null;
+    }
     final uri = Uri.tryParse(targetUrl);
     final host = uri?.host.toLowerCase() ?? '';
     if (host.isEmpty) return null;
