@@ -3,7 +3,6 @@ name: iOS IPA
 on:
   push:
     branches: [ios]
-    tags: ["v*"]
     paths-ignore:
       - "docs/**"
       - "**.md"
