@@ -150,7 +150,10 @@ class _SearchPageState extends State<SearchPage>
         _submit(widget.initialQuery);
       } else {
         _loadHot();
-        if (_focusAfterExpand && _searchOpen && !_collapsing) {
+        if (_focusAfterExpand &&
+            _searchOpen &&
+            !_collapsing &&
+            _query.isEmpty) {
           _focusAfterExpand = false;
           // 独立搜索页已关闭随键盘压缩与整页重建，首帧直接请求焦点，
           // 不再等待 CardPageRoute 弹簧拖尾（约 450–550ms）才弹输入法。
@@ -323,6 +326,16 @@ class _SearchPageState extends State<SearchPage>
     }
   }
 
+  /// 主动释放搜索框与路由当前焦点，避免提交热搜或从详情页返回时自动弹起输入法。
+  void _unfocusSearch() {
+    _focusAfterExpand = false;
+    _focus.unfocus();
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary != null && primary != _focus) {
+      primary.unfocus();
+    }
+  }
+
   /// 收起搜索框：键盘落下、输入清空，动画反向收缩到右侧小胶囊。
   void _collapseSearch() {
     if (!_searchOpen || _collapsing) return;
@@ -330,12 +343,11 @@ class _SearchPageState extends State<SearchPage>
     _setChromeHidden(false);
     _debounce?.cancel();
     _suggestSeq++;
-    _focus.unfocus();
+    _unfocusSearch();
     _updatingInput = true;
     _input.clear();
     _updatingInput = false;
     _collapsing = true;
-    _focusAfterExpand = false;
     setState(() {
       _draft = '';
       _query = '';
@@ -359,11 +371,16 @@ class _SearchPageState extends State<SearchPage>
   void _onSearchAnimStatus(AnimationStatus status) {
     if (!mounted) return;
     if (status == AnimationStatus.completed) {
-      if (!_focusAfterExpand) return;
+      if (!_focusAfterExpand || _query.isNotEmpty) {
+        _focusAfterExpand = false;
+        return;
+      }
       _focusAfterExpand = false;
       // 等 SearchField 这一帧真正挂上 FocusNode 再请求焦点。
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _searchOpen && !_collapsing) _focus.requestFocus();
+        if (mounted && _searchOpen && !_collapsing && _query.isEmpty) {
+          _focus.requestFocus();
+        }
       });
     } else if (status == AnimationStatus.dismissed && _searchOpen) {
       setState(() {
@@ -463,7 +480,7 @@ class _SearchPageState extends State<SearchPage>
       ..selection = TextSelection.collapsed(offset: query.length);
     _updatingInput = false;
     _keyboardWasVisible = false;
-    _focus.unfocus();
+    _unfocusSearch();
     context.read<Settings>().pushSearchHistory(query);
     _feed?.dispose();
     _users?.dispose();
@@ -826,7 +843,9 @@ class _SearchPageState extends State<SearchPage>
       key: const ValueKey('discover-search-field'),
       controller: _input,
       focusNode: _focus,
-      autofocus: widget.expandSearch && widget.initialQuery.trim().isEmpty,
+      // 首次从顶栏进搜索页由 initState 首帧回调显式请求焦点；不要长期开启
+      // autofocus，否则收起后再点热搜展开搜索框或从详情页返回时会把输入法重新弹起。
+      autofocus: false,
       hintText: '搜索微博、用户、话题',
       onSubmitted: () => _submit(_input.text),
       onChanged: (_) {},
@@ -907,15 +926,38 @@ class _SearchPageState extends State<SearchPage>
             ),
           ],
           emptyTitle: '没有找到「$_query」',
-          onOpenStatus: (status) => openStatus(context, status),
-          onOpenUser: (user) => openUser(context, user),
-          onOpenImage: (pics, index) =>
-              openImages(context, pics: pics, index: index),
-          onOpenVideo: (videos, index) => openVideos(context, videos, index: index),
-          onLink: (url) => handleLink(context, url),
-          onOpenArticle: (article) => openArticle(context, article),
-          onEditHistory: (status) => openStatusEditHistory(context, status),
-          onLongPressStatus: (status) => showStatusActions(context, status),
+          onOpenStatus: (status) {
+            _unfocusSearch();
+            openStatus(context, status);
+          },
+          onOpenUser: (user) {
+            _unfocusSearch();
+            openUser(context, user);
+          },
+          onOpenImage: (pics, index) {
+            _unfocusSearch();
+            openImages(context, pics: pics, index: index);
+          },
+          onOpenVideo: (videos, index) {
+            _unfocusSearch();
+            openVideos(context, videos, index: index);
+          },
+          onLink: (url) {
+            _unfocusSearch();
+            handleLink(context, url);
+          },
+          onOpenArticle: (article) {
+            _unfocusSearch();
+            openArticle(context, article);
+          },
+          onEditHistory: (status) {
+            _unfocusSearch();
+            openStatusEditHistory(context, status);
+          },
+          onLongPressStatus: (status) {
+            _unfocusSearch();
+            return showStatusActions(context, status);
+          },
         );
       case _SearchMode.users:
         final users = _users;
@@ -923,7 +965,10 @@ class _SearchPageState extends State<SearchPage>
         return UserListView(
           controller: users,
           topInset: topInset,
-          onOpen: (user) => openUser(context, user),
+          onOpen: (user) {
+            _unfocusSearch();
+            openUser(context, user);
+          },
           emptyTitle: '没有找到相关用户',
         );
       case _SearchMode.topics:
@@ -947,7 +992,10 @@ class _SearchPageState extends State<SearchPage>
           itemBuilder: (context, index) {
             final topic = _topics[index];
             return HoboCard(
-              onPressed: () => openTopic(context, topic.title),
+              onPressed: () {
+                _unfocusSearch();
+                openTopic(context, topic.title);
+              },
               padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

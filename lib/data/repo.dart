@@ -3043,7 +3043,67 @@ class Repo extends ChangeNotifier {
     );
   }
 
-  Future<bool> like(String id, {required bool liked}) async {
+  static const _desktopLikeUrl = 'https://weibo.com/ajax/statuses/setLike';
+  static const _desktopCancelLikeUrl =
+      'https://weibo.com/ajax/statuses/cancelLike';
+
+  static bool _isLikeRateLimit(String? errno, String message) {
+    if (errno == '20016') return true;
+    final lower = message.toLowerCase();
+    return message.contains('频繁') || lower.contains('too fast');
+  }
+
+  /// 桌面端点赞 / 取消点赞（`weibo.com/ajax/statuses/setLike|cancelLike`）。
+  /// 移动端 `m.weibo.cn/api/attitudes/create` 短时间连赞 3~4 条就会触发严格风控
+  /// （「操作频繁，请您稍后再试」），改走桌面端 AJAX 可显著降低误限流。
+  Future<bool> _likeDesktop(
+    String id, {
+    required bool liked,
+    String? setLikeUrl,
+    String? cancelLikeUrl,
+  }) async {
+    final target = liked
+        ? (cancelLikeUrl ?? _desktopCancelLikeUrl)
+        : (setLikeUrl ?? _desktopLikeUrl);
+    var refreshedXsrf = false;
+    if (_desktopXsrf().isEmpty) {
+      await _warmDesktopXsrf(_desktopCookie());
+      refreshedXsrf = true;
+    }
+    while (true) {
+      try {
+        final root = await Api.postDesktopForm(
+          target,
+          {'id': id},
+          cookie: _desktopCookie(),
+          xsrfToken: _desktopXsrf().isEmpty ? null : _desktopXsrf(),
+          referer: 'https://weibo.com/',
+        );
+        if (root.intOf('ok', 0) == 1 || root.str('code') == '100000') {
+          return true;
+        }
+        final msg = _favoriteError(root, '操作失败');
+        final errno = firstNonEmpty([root.str('errno'), root.str('error_code')]);
+        throw ApiException(msg, errno.isEmpty ? null : errno);
+      } on ApiHttpException catch (e) {
+        if (!refreshedXsrf && (e.code == 400 || e.code == 403)) {
+          refreshedXsrf = true;
+          await _warmDesktopXsrf(_desktopCookie());
+          continue;
+        }
+        rethrow;
+      }
+    }
+  }
+
+  Future<bool> like(
+    String id, {
+    required bool liked,
+    @visibleForTesting String? desktopSetLikeUrl,
+    @visibleForTesting String? desktopCancelLikeUrl,
+    @visibleForTesting String? mobileCreateUrl,
+    @visibleForTesting String? mobileDestroyUrl,
+  }) async {
     // 微博被限流后会把窗口一直往后推，所以撞上以后先自己停手，
     // 而不是让用户每点一次就再去撞一次。
     if (_likeGate.blocked) {
@@ -3056,22 +3116,46 @@ class Repo extends ChangeNotifier {
     }
     _likeBusy[id] = now;
     try {
-      final ok = await _postOk(
-        liked
-            ? 'https://m.weibo.cn/api/attitudes/destroy'
-            : 'https://m.weibo.cn/api/attitudes/create',
-        liked ? {'id': id} : {'id': id, 'attitude': 'heart'},
-      );
+      bool ok;
+      try {
+        ok = await _likeDesktop(
+          id,
+          liked: liked,
+          setLikeUrl: desktopSetLikeUrl,
+          cancelLikeUrl: desktopCancelLikeUrl,
+        );
+      } on ApiException catch (e) {
+        // 明确命中频率限制时不重复撞移动端接口，直接记录退避。
+        if (_isLikeRateLimit(e.errno, e.message)) rethrow;
+        // 部分会话仅带 m.weibo.cn cookie 或桌面端返回未登录/未知错误时，回退移动端接口。
+        ok = await _postOk(
+          liked
+              ? (mobileDestroyUrl ?? 'https://m.weibo.cn/api/attitudes/destroy')
+              : (mobileCreateUrl ?? 'https://m.weibo.cn/api/attitudes/create'),
+          liked ? {'id': id} : {'id': id, 'attitude': 'heart'},
+        );
+      } on ApiHttpException {
+        ok = await _postOk(
+          liked
+              ? (mobileDestroyUrl ?? 'https://m.weibo.cn/api/attitudes/destroy')
+              : (mobileCreateUrl ?? 'https://m.weibo.cn/api/attitudes/create'),
+          liked ? {'id': id} : {'id': id, 'attitude': 'heart'},
+        );
+      }
       Api.cache?.invalidate(
         Api.url('https://m.weibo.cn/statuses/show', {'id': id}),
         cookie(),
+      );
+      Api.cache?.invalidate(
+        Api.url('https://weibo.com/ajax/statuses/show', {'id': id}),
+        _desktopCookieOrFallback(),
       );
       _likeGate.onAccepted();
       return ok;
     } on ApiException catch (e) {
       _likeBusy.remove(id);
-      // 20016 = 「update weibo too fast」：服务端限流，退避。
-      if (e.errno == '20016') {
+      // 20016 = 「update weibo too fast」/ 「操作频繁」：服务端限流，退避。
+      if (_isLikeRateLimit(e.errno, e.message)) {
         _likeGate.onRejected();
       }
       rethrow;
@@ -3132,9 +3216,15 @@ class Repo extends ChangeNotifier {
   }
 
   /// weibo.com 的 `XSRF-TOKEN` 不见得种着（网页登录过的会话也常常只有 SUB/SUBP）。
-  /// 缺了就先去打一次网页首页，让服务端用 `Set-Cookie` 把它发下来，[Repo._absorbCookies]
-  /// 会顺手并进会话。
+  /// 先用桌面端 UA 调轻量的 `ajax/statuses/config` 种下令牌（避免移动端 UA 访问
+  /// `weibo.com/` 被 302 到 `m.weibo.cn`），拿不到再退回 `weibo.com/` HTML。
   Future<void> _warmDesktopXsrf(String cookie) async {
+    try {
+      await Api.getDesktop('https://weibo.com/ajax/statuses/config', cookie);
+    } on Object {
+      // 失败时继续尝试首页 HTML。
+    }
+    if (_desktopXsrf().isNotEmpty) return;
     try {
       await Api.getHtml('https://weibo.com/', cookie);
     } on Object {

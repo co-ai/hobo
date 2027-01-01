@@ -273,5 +273,59 @@ void main() {
     expect(find.textContaining('搜索结果：历史词条', findRichText: true), findsOneWidget);
     final editable = tester.widget<EditableText>(find.byType(EditableText));
     expect(editable.controller.text, '历史词条');
+    expect(editable.focusNode.hasFocus, isFalse);
+  });
+
+  testWidgets('收起搜索框后点热搜词条进入结果页，不自动聚焦弹出输入法；进详情返回也不弹', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.padding = const FakeViewPadding(top: 44, bottom: 24);
+    tester.view.viewPadding = const FakeViewPadding(top: 44, bottom: 24);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(host(const SearchPage(expandSearch: true)));
+    await tester.pumpAndSettle();
+
+    // 模拟先弹出软键盘，再被系统返回收起（此时搜索框收起并卸载）。
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pump();
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('discover-search-field')), findsNothing);
+
+    // 点热搜词条进入结果页：搜索框重新展开，但绝不能自动抢焦点弹键盘。
+    await tester.tap(find.text('热搜第一'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('搜索结果：热搜第一', findRichText: true), findsOneWidget);
+    final editable = tester.widget<EditableText>(find.byType(EditableText));
+    expect(editable.controller.text, '热搜第一');
+    expect(
+      editable.focusNode.hasFocus,
+      isFalse,
+      reason: '点击热搜进入结果页后不应自动聚焦弹出输入法',
+    );
+
+    // 即使在结果页曾手动点过搜索框，点进微博详情再返回也不应把输入法重新弹起。
+    editable.focusNode.requestFocus();
+    await tester.pump();
+    expect(editable.focusNode.hasFocus, isTrue);
+
+    await tester.tap(find.textContaining('搜索结果：热搜第一', findRichText: true));
+    await tester.pumpAndSettle();
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    final afterReturn = tester.widget<EditableText>(find.byType(EditableText));
+    expect(
+      afterReturn.focusNode.hasFocus,
+      isFalse,
+      reason: '从微博详情返回搜索结果页后不应自动聚焦弹出输入法',
+    );
   });
 }

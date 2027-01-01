@@ -311,6 +311,34 @@ class Api {
     );
   }
 
+  /// 桌面端表单写接口（如 `weibo.com/ajax/statuses/setLike` / `cancelLike`）：
+  /// 与 `postDesktopJson` 共用桌面端 Cookie 与 `X-XSRF-TOKEN`，请求体按表单编码发送。
+  static Future<Map<String, dynamic>> postDesktopForm(
+    String target,
+    Map<String, String> form, {
+    String? cookie,
+    String? xsrfToken,
+    String referer = 'https://weibo.com/',
+  }) {
+    return _request(
+      target,
+      method: 'POST',
+      cookie: cookie,
+      form: form,
+      headers: {
+        'User-Agent': desktopUa,
+        'Accept': 'application/json, text/plain, */*',
+        'Referer': referer,
+        'Origin': 'https://weibo.com',
+        'X-Requested-With': 'XMLHttpRequest',
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        if (cookie != null && cookie.isNotEmpty) 'Cookie': cookie,
+        if (xsrfToken != null && xsrfToken.isNotEmpty)
+          'X-XSRF-TOKEN': xsrfToken,
+      },
+    );
+  }
+
   static Future<Map<String, dynamic>> post(
     String target,
     Map<String, String> form, {
