@@ -70,6 +70,11 @@ class Store {
   /// 防止早先排队的异步 `_pruneOrphanDraftImages` 误删刚写入的新草稿图片。
   final Set<String> _protectedDraftImages = <String>{};
 
+  /// 信息流快照清理代次与清理门闩：按栏目分片落盘时，避免旧的异步写盘在
+  /// [clearFeedSnapshots] 之后复活已清快照，也避免清理误删其后新写入的分片。
+  int _feedSnapshotsEpoch = 0;
+  Future<void> _feedSnapshotsClearOp = Future<void>.value();
+
   File _file(String name) => File(p.join(_dir.path, name));
 
   Object? _readJson(String name) {
@@ -1088,19 +1093,36 @@ class Store {
     _write('badges.json', root, flush: flush);
   }
 
-  // ---- 信息流续看快照：按账号 + 栏目存一份列表与位置 ----
+  // ---- 信息流续看快照：按账号 + 栏目分片落盘，避免每次滚动序列化全部栏目 ----
 
   static const _feedSnapshotsFile = 'feed_snapshots.json';
+  static const _feedSnapshotsDir = 'feed_snapshots';
 
   static String _snapshotOwner(String owner) => owner.isEmpty ? 'guest' : owner;
 
-  /// 读某个账号 / 栏目上次落盘的信息流快照；没有或坏了返回 null。
-  FeedSnapshot? feedSnapshot(String owner, String key) {
-    final root = _readObject(_feedSnapshotsFile);
-    final byOwner = jObj(root[_snapshotOwner(owner)]);
-    final raw = jObj(byOwner?[key]);
-    if (raw == null) return null;
+  static String _safeSnapshotToken(String raw) {
+    final cleaned = raw.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    if (cleaned.isEmpty) return 'x';
+    return cleaned.length > 24 ? cleaned.substring(0, 24) : cleaned;
+  }
 
+  static String _fnv1aHex(String input) {
+    var hash = 0x811c9dc5;
+    for (final unit in input.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0xffffffff;
+    }
+    return hash.toRadixString(16).padLeft(8, '0');
+  }
+
+  static String _feedSnapshotShardKey(String owner, String key) {
+    final ownerKey = _snapshotOwner(owner);
+    final hash = _fnv1aHex('$ownerKey\x00$key');
+    return '$_feedSnapshotsDir/'
+        '${_safeSnapshotToken(ownerKey)}_${_safeSnapshotToken(key)}_$hash.json';
+  }
+
+  FeedSnapshot? _parseFeedSnapshot(Map<String, dynamic> raw) {
     final items = <Status>[];
     final list = raw['items'];
     if (list is List) {
@@ -1140,14 +1162,25 @@ class Store {
     );
   }
 
-  /// 写一格快照：保留其它账号 / 栏目的，只覆盖这一格。
+  /// 读某个账号 / 栏目上次落盘的信息流快照；没有或坏了返回 null。
+  /// 优先读按栏目分片文件，不存在时兼容旧版合并文件 `feed_snapshots.json`。
+  FeedSnapshot? feedSnapshot(String owner, String key) {
+    final shardKey = _feedSnapshotShardKey(owner, key);
+    final shardRaw = _readObject(shardKey);
+    if (shardRaw.isNotEmpty) {
+      return _parseFeedSnapshot(shardRaw);
+    }
+    final legacyRoot = _readObject(_feedSnapshotsFile);
+    final byOwner = jObj(legacyRoot[_snapshotOwner(owner)]);
+    final legacyRaw = jObj(byOwner?[key]);
+    if (legacyRaw == null) return null;
+    return _parseFeedSnapshot(legacyRaw);
+  }
+
+  /// 写一格快照：仅编码并原子写入当前 `(owner, key)` 对应分片文件。
   void saveFeedSnapshot(String owner, String key, FeedSnapshot snapshot) {
-    final root = Map<String, dynamic>.from(_readObject(_feedSnapshotsFile));
-    final ownerKey = _snapshotOwner(owner);
-    final byOwner = Map<String, dynamic>.from(
-      jObj(root[ownerKey]) ?? const <String, dynamic>{},
-    );
-    byOwner[key] = {
+    final shardKey = _feedSnapshotShardKey(owner, key);
+    final payload = <String, dynamic>{
       'anchorId': snapshot.anchorId,
       'index': snapshot.index < 0 ? 0 : snapshot.index,
       'offset': snapshot.offset < 0 ? 0 : snapshot.offset,
@@ -1161,17 +1194,52 @@ class Store {
       'savedAt': DateTime.now().millisecondsSinceEpoch,
       'items': [for (final status in snapshot.items) status.toJson()],
     };
-    root[ownerKey] = byOwner;
-    _write(_feedSnapshotsFile, root);
+    _cache[shardKey] = payload;
+    final String encoded;
+    try {
+      encoded = jsonEncode(payload);
+    } on Object {
+      return;
+    }
+    final epoch = _feedSnapshotsEpoch;
+    final clearGate = _feedSnapshotsClearOp;
+    final file = _file(shardKey);
+    final tmp = File('${file.path}.tmp');
+    _enqueueDiskOp(shardKey, () async {
+      await clearGate;
+      if (epoch != _feedSnapshotsEpoch || !await _dir.exists()) return;
+      await file.parent.create(recursive: true);
+      await tmp.writeAsString(encoded);
+      try {
+        await tmp.rename(file.path);
+      } on FileSystemException {
+        if (await file.exists()) await file.delete();
+        await tmp.rename(file.path);
+      }
+    });
   }
 
-  /// 退出登录 / 清账号时把续看快照一起清掉。
+  /// 退出登录 / 清账号时把续看快照（含所有分片与旧版合并文件）一起清掉。
   void clearFeedSnapshots() {
+    _feedSnapshotsEpoch++;
+    _cache.removeWhere((k, _) => k.startsWith('$_feedSnapshotsDir/'));
     _cache[_feedSnapshotsFile] = <String, dynamic>{};
-    final file = _file(_feedSnapshotsFile);
+    final pendingShards = <Future<void>>[
+      for (final entry in _writeQueues.entries)
+        if (entry.key.startsWith('$_feedSnapshotsDir/')) entry.value,
+    ];
+    final legacyFile = _file(_feedSnapshotsFile);
+    final shardsDir = Directory(p.join(_dir.path, _feedSnapshotsDir));
     _enqueueDiskOp(_feedSnapshotsFile, () async {
-      if (await file.exists()) await file.delete();
+      if (pendingShards.isNotEmpty) {
+        await Future.wait(pendingShards);
+      }
+      if (await legacyFile.exists()) await legacyFile.delete();
+      if (await shardsDir.exists()) {
+        await shardsDir.delete(recursive: true);
+      }
     });
+    _feedSnapshotsClearOp = _writeQueues[_feedSnapshotsFile]!;
   }
 
   // ---- 关注分组缓存：按账号落盘，冷启动首帧直接恢复上次分组 ----

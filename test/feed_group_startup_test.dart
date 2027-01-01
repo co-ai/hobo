@@ -38,13 +38,21 @@ class _FakeGroupRepo extends Repo {
   }
 
   @override
-  Future<models.FeedPage> friends({String? maxId, bool force = false}) async {
+  Future<models.FeedPage> friends({
+    String? maxId,
+    bool force = false,
+    int count = 25,
+  }) async {
     friendsCalls++;
     return const models.FeedPage([], null);
   }
 
   @override
-  Future<models.FeedPage> groupFeed(String gid, {String? maxId}) async {
+  Future<models.FeedPage> groupFeed(
+    String gid, {
+    String? maxId,
+    int? count,
+  }) async {
     groupFeedCalls.add(gid);
     return models.FeedPage([
       Status(

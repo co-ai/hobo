@@ -1155,7 +1155,11 @@ class Repo extends ChangeNotifier {
   /// 不可用时回退移动端 `/feed/friends`。
   ///
   /// 游标带 `desktop:` 前缀，保证一次翻页会话只用一个来源，不把两套流混在一起。
-  Future<FeedPage> friends({String? maxId, bool force = false}) async {
+  Future<FeedPage> friends({
+    String? maxId,
+    bool force = false,
+    int count = 25,
+  }) async {
     final trimmed = (maxId ?? '').trim();
     final desktopCursor = trimmed.startsWith(_desktopFollowPrefix)
         ? trimmed.substring(_desktopFollowPrefix.length)
@@ -1163,7 +1167,7 @@ class Repo extends ChangeNotifier {
     FeedPage? page;
     if (hasSession() && (trimmed.isEmpty || desktopCursor != null)) {
       try {
-        page = await _friendsDesktop(desktopCursor);
+        page = await _friendsDesktop(desktopCursor, count: count);
       } on Object {
         // 已经用桌面端游标翻到一半时不能悄悄切回移动端，否则两套流会错位。
         if (desktopCursor != null) rethrow;
@@ -1185,12 +1189,12 @@ class Repo extends ChangeNotifier {
     return page;
   }
 
-  Future<FeedPage> _friendsDesktop(String? maxId) async {
+  Future<FeedPage> _friendsDesktop(String? maxId, {int count = 25}) async {
     final params = <String, String?>{
       'list_id': '',
       'refresh': '4',
       'since_id': '0',
-      'count': '25',
+      'count': '${count.clamp(10, 100)}',
       if (maxId != null && maxId.isNotEmpty) 'max_id': maxId,
     };
     final xsrf = _desktopXsrf();
@@ -1409,13 +1413,14 @@ class Repo extends ChangeNotifier {
   }
 
   /// 某个关注分组的时间线（网页版 `ajax/feed/groupstimeline`）。
-  Future<FeedPage> groupFeed(String gid, {String? maxId}) async {
+  Future<FeedPage> groupFeed(String gid, {String? maxId, int? count}) async {
     if (gid.isEmpty) return const FeedPage([], null);
+    final effectiveCount = (count ?? _groupFeedPageSize).clamp(10, 100);
     final params = <String, String?>{
       'list_id': gid,
       'refresh': '4',
       'fast_refresh': '1',
-      'count': '$_groupFeedPageSize',
+      'count': '$effectiveCount',
       if (maxId != null && maxId.isNotEmpty) 'max_id': maxId,
     };
     final Map<String, dynamic> root;
