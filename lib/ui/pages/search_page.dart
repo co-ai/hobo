@@ -842,21 +842,23 @@ class _SearchPageState extends State<SearchPage>
     if (_query.isEmpty) {
       return _draft.isNotEmpty ? _buildCandidates() : _buildDiscover();
     }
-    return HoboPager(
-      controller: _pager,
-      index: _mode.index,
-      onIndexChanged: (index) => _switchMode(_SearchMode.values[index]),
-      onNeedsPage: _mount,
-      children: [
-        for (final mode in _SearchMode.values)
-          _mounted.contains(mode)
-              ? _resultsFor(mode)
-              : const SizedBox.shrink(),
-      ],
+    return Builder(
+      builder: (bodyContext) => HoboPager(
+        controller: _pager,
+        index: _mode.index,
+        onIndexChanged: (index) => _switchMode(_SearchMode.values[index]),
+        onNeedsPage: _mount,
+        children: [
+          for (final mode in _SearchMode.values)
+            _mounted.contains(mode)
+                ? _resultsFor(bodyContext, mode)
+                : const SizedBox.shrink(),
+        ],
+      ),
     );
   }
 
-  Widget _resultsFor(_SearchMode mode) {
+  Widget _resultsFor(BuildContext context, _SearchMode mode) {
     final topInset = pageTopInset(context);
     switch (mode) {
       case _SearchMode.feed:
@@ -920,6 +922,7 @@ class _SearchPageState extends State<SearchPage>
         if (users == null) return const SizedBox.shrink();
         return UserListView(
           controller: users,
+          topInset: topInset,
           onOpen: (user) => openUser(context, user),
           emptyTitle: '没有找到相关用户',
         );
@@ -1877,22 +1880,24 @@ class _TopicPageState extends State<TopicPage> with TickerProviderStateMixin {
           ),
         ),
       ),
-      body: HoboPager(
-        controller: _pager,
-        index: _channels.indexOf(_channel),
-        onIndexChanged: (index) => _selectChannel(_channels[index]),
-        onNeedsPage: _mount,
-        children: [
-          for (final channel in _channels)
-            _mounted.contains(channel)
-                ? _listFor(channel)
-                : const SizedBox.shrink(),
-        ],
+      body: Builder(
+        builder: (bodyContext) => HoboPager(
+          controller: _pager,
+          index: _channels.indexOf(_channel),
+          onIndexChanged: (index) => _selectChannel(_channels[index]),
+          onNeedsPage: _mount,
+          children: [
+            for (final channel in _channels)
+              _mounted.contains(channel)
+                  ? _listFor(bodyContext, channel)
+                  : const SizedBox.shrink(),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _listFor(TopicChannel channel) {
+  Widget _listFor(BuildContext context, TopicChannel channel) {
     final topInset = pageTopInset(context);
     return StatusList(
       controller: _feedFor(channel),

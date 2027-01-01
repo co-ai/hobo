@@ -259,38 +259,41 @@ class _RelationsPageState extends State<RelationsPage> {
           ),
         ),
       ),
-      body: lower.isNotEmpty
-          ? filtered.isEmpty
-              ? HoboEmpty(
-                  title: '未在已加载列表中找到「$_query」',
-                  message: _controller.atEnd
-                      ? '可尝试在发现页全局搜索用户'
-                      : '往下滚动加载更多后再搜',
-                )
-              : ListView.separated(
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    pageTopInset(context),
-                    16,
-                    pageBottomInset(context),
-                  ),
-                  itemCount: filtered.length + (diffBanner == null ? 0 : 1),
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (context, index) {
-                    if (diffBanner != null && index == 0) return diffBanner;
-                    final user = filtered[index - (diffBanner == null ? 0 : 1)];
-                    return UserTile(
-                      user: user,
-                      onTap: () => openUser(context, user),
-                    );
-                  },
-                )
-          : UserListView(
-              controller: _controller,
-              leading: [?diffBanner],
-              onOpen: (user) => openUser(context, user),
-              emptyTitle: '还没有$title',
-            ),
+      body: Builder(
+        builder: (bodyContext) => lower.isNotEmpty
+            ? filtered.isEmpty
+                ? HoboEmpty(
+                    title: '未在已加载列表中找到「$_query」',
+                    message: _controller.atEnd
+                        ? '可尝试在发现页全局搜索用户'
+                        : '往下滚动加载更多后再搜',
+                  )
+                : ListView.separated(
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      pageTopInset(bodyContext),
+                      16,
+                      pageBottomInset(bodyContext),
+                    ),
+                    itemCount: filtered.length + (diffBanner == null ? 0 : 1),
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (context, index) {
+                      if (diffBanner != null && index == 0) return diffBanner;
+                      final user =
+                          filtered[index - (diffBanner == null ? 0 : 1)];
+                      return UserTile(
+                        user: user,
+                        onTap: () => openUser(context, user),
+                      );
+                    },
+                  )
+            : UserListView(
+                controller: _controller,
+                leading: [?diffBanner],
+                onOpen: (user) => openUser(context, user),
+                emptyTitle: '还没有$title',
+              ),
+      ),
     );
   }
 }

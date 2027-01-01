@@ -19,6 +19,9 @@ import 'package:hobo/ui/localizations.dart';
 import 'package:hobo/ui/pages/hot_search_page.dart';
 import 'package:hobo/ui/pages/search_page.dart';
 import 'package:hobo/ui/theme.dart';
+import 'package:hobo/ui/widgets/common.dart';
+import 'package:hobo/ui/widgets/status_card.dart';
+import 'package:hobo/ui/widgets/user_list.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -29,6 +32,10 @@ class _FakeRepo extends Repo {
     required super.settings,
     required super.followTags,
   });
+
+  List<Status> searchItems = const [];
+  List<User> userItems = const [];
+  List<TopicItem> topicItems = const [];
 
   @override
   Future<List<HotItem>> hot({
@@ -52,14 +59,29 @@ class _FakeRepo extends Repo {
     bool force = true,
     SearchSort sort = SearchSort.comprehensive,
     SearchFilter filter = SearchFilter.empty,
-  }) async => const FeedPage([], null);
+  }) async => FeedPage(page == 1 ? searchItems : const [], null, hasMore: false);
+
+  @override
+  Future<List<User>> searchUsers(
+    String query, {
+    int page = 1,
+    bool force = false,
+  }) async => page == 1 ? userItems : const [];
 
   @override
   Future<List<TopicItem>> searchTopics(
     String query, {
     int page = 1,
     bool force = false,
-  }) async => const [];
+  }) async => topicItems;
+
+  @override
+  Future<FeedPage> topicChannelFeed(
+    String query,
+    TopicChannel channel, {
+    String? cursor,
+    bool force = false,
+  }) async => FeedPage(cursor == null ? searchItems : const [], null, hasMore: false);
 }
 
 void main() {
@@ -170,6 +192,85 @@ void main() {
         matching: find.text('测试热搜一号'),
       ),
       findsOneWidget,
+    );
+  });
+
+  testWidgets('热搜结果页的综合/用户/话题三个 tab 都不遮挡顶部筛选条与首条内容', (
+    tester,
+  ) async {
+    repo
+      ..searchItems = const [
+        Status(
+          id: 's1',
+          mid: 's1',
+          textHtml: '测试热搜微博正文',
+          createdAt: '2026-12-31 12:00:00',
+          source: 'iPhone',
+          user: User(id: 'u1', name: '测试博主'),
+        ),
+      ]
+      ..userItems = const [
+        User(id: 'u2', name: '相关用户甲', description: '简介文字'),
+      ]
+      ..topicItems = const [
+        TopicItem(title: '测试话题甲', desc1: '10万讨论', desc2: '1亿阅读'),
+      ];
+
+    await tester.pumpWidget(
+      host(const SearchPage(initialQuery: '测试热搜一号')),
+    );
+    await tester.pumpAndSettle();
+
+    final barBottom = tester.getRect(find.byType(HoboAppBar)).bottom;
+    final filterTop = tester.getRect(find.text('筛选')).top;
+    final cardTop = tester.getRect(find.byType(StatusCard).first).top;
+    expect(
+      filterTop,
+      greaterThanOrEqualTo(barBottom),
+      reason: '综合 tab 下的排序/筛选条不能被「综合/用户/话题」顶栏遮挡',
+    );
+    expect(cardTop, greaterThan(filterTop));
+
+    await tester.tap(find.text('用户'));
+    await tester.pumpAndSettle();
+    final userTop = tester.getRect(find.byType(UserTile).first).top;
+    expect(
+      userTop,
+      greaterThanOrEqualTo(barBottom),
+      reason: '用户 tab 首条卡片不能被顶栏遮挡',
+    );
+
+    await tester.tap(find.text('话题'));
+    await tester.pumpAndSettle();
+    final topicTop = tester.getRect(find.text('#测试话题甲#')).top;
+    expect(
+      topicTop,
+      greaterThanOrEqualTo(barBottom),
+      reason: '话题 tab 首条卡片不能被顶栏遮挡',
+    );
+  });
+
+  testWidgets('话题详情页顶栏胶囊不遮挡首条微博', (tester) async {
+    repo.searchItems = const [
+      Status(
+        id: 'ts1',
+        mid: 'ts1',
+        textHtml: '话题内首条微博',
+        createdAt: '2026-12-31 12:00:00',
+        source: 'iPhone',
+        user: User(id: 'u1', name: '话题博主'),
+      ),
+    ];
+
+    await tester.pumpWidget(host(const TopicPage(query: '测试热搜一号')));
+    await tester.pumpAndSettle();
+
+    final barBottom = tester.getRect(find.byType(HoboAppBar)).bottom;
+    final cardTop = tester.getRect(find.byType(StatusCard).first).top;
+    expect(
+      cardTop,
+      greaterThanOrEqualTo(barBottom),
+      reason: 'TopicPage 首条微博不能被顶栏频道胶囊遮挡',
     );
   });
 }
