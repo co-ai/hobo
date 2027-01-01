@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -18,6 +20,7 @@ import 'image_origin.dart';
 import 'press_scale.dart';
 import 'remote_image.dart';
 import 'sex_badge.dart';
+import 'status_style_scope.dart';
 import 'weibo_text.dart';
 
 /// 缩略图与看图页共用的 Hero tag：点开缩略图时做放大动画。
@@ -160,11 +163,14 @@ class StatusCard extends StatelessWidget {
       status.media,
       status.retweeted,
     );
-    var flat = false;
-    try {
-      flat = context.select<Settings, bool>((s) => s.flatStatusStyle);
-    } on Object {
-      // 独立预览 / 单测里可能没注入 Settings，回退默认卡片风格。
+    final scopedStyle = StatusStyleScope.maybeOf(context);
+    var flat = scopedStyle?.flatStatusStyle ?? false;
+    if (scopedStyle == null) {
+      try {
+        flat = context.select<Settings, bool>((s) => s.flatStatusStyle);
+      } on Object {
+        // 独立预览 / 单测里可能没注入 Settings，回退默认卡片风格。
+      }
     }
     final content = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -495,7 +501,55 @@ class _CollapsibleWeiboText extends StatefulWidget {
 }
 
 class _CollapsibleWeiboTextState extends State<_CollapsibleWeiboText> {
+  static const _cacheLimit = 512;
+  static final LinkedHashMap<Object, bool> _overflowCache =
+      LinkedHashMap<Object, bool>();
+
   bool _expanded = false;
+
+  static void _cachePut(Object key, bool value) {
+    _overflowCache.remove(key);
+    _overflowCache[key] = value;
+    if (_overflowCache.length > _cacheLimit) {
+      _overflowCache.remove(_overflowCache.keys.first);
+    }
+  }
+
+  /// 保守的 O(n) 行数上界估算：按宽体汉字（1.35× 字号）排布仍未超过
+  /// [maxLines] 时必定不会溢出，直接跳过昂贵的 `TextPainter.layout`。
+  static bool _canSkipTextPainter(
+    String text,
+    double maxWidth,
+    TextStyle style,
+    TextScaler textScaler,
+    int maxLines,
+  ) {
+    if (maxLines >= 200) return true;
+    if (text.length <= 60 && !text.contains('\n')) return true;
+    if (style.letterSpacing != null && style.letterSpacing! > 0) return false;
+    final fontSize = textScaler.scale(style.fontSize ?? 16.0);
+    if (fontSize <= 0) return false;
+    final minCharsPerLine = (maxWidth / (fontSize * 1.35)).floor();
+    if (minCharsPerLine < 4) return false;
+    var lines = 1;
+    var segLen = 0;
+    for (var i = 0; i < text.length; i++) {
+      if (text.codeUnitAt(i) == 0x0A) {
+        if (segLen > minCharsPerLine) {
+          lines += (segLen - 1) ~/ minCharsPerLine;
+        }
+        lines++;
+        if (lines > maxLines) return false;
+        segLen = 0;
+      } else {
+        segLen++;
+      }
+    }
+    if (segLen > minCharsPerLine) {
+      lines += (segLen - 1) ~/ minCharsPerLine;
+    }
+    return lines <= maxLines;
+  }
 
   String _measureText() {
     final segments = widget.segments ?? parseWeiboHtml(widget.html);
@@ -530,17 +584,44 @@ class _CollapsibleWeiboTextState extends State<_CollapsibleWeiboText> {
       builder: (context, constraints) {
         final maxWidth = constraints.maxWidth;
         var overflows = false;
-        if (maxWidth.isFinite && maxWidth > 0) {
-          final text = _measureText();
-          if (text.length > 60) {
-            final painter = TextPainter(
-              text: TextSpan(text: text, style: widget.style),
-              textDirection: Directionality.of(context),
-              textScaler: MediaQuery.textScalerOf(context),
-              maxLines: widget.collapsedMaxLines,
-            )..layout(maxWidth: maxWidth);
-            overflows = painter.didExceedMaxLines;
-            painter.dispose();
+        if (!_expanded && maxWidth.isFinite && maxWidth > 0) {
+          final textDirection = Directionality.of(context);
+          final textScaler = MediaQuery.textScalerOf(context);
+          final cacheKey = (
+            widget.html,
+            widget.plainText,
+            widget.segments?.length ?? -1,
+            maxWidth.round(),
+            widget.style.fontSize,
+            widget.style.fontWeight,
+            widget.style.height,
+            widget.style.letterSpacing,
+            textScaler.scale(100).round(),
+            widget.collapsedMaxLines,
+            textDirection,
+          );
+          final cached = _overflowCache[cacheKey];
+          if (cached != null) {
+            overflows = cached;
+          } else {
+            final text = _measureText();
+            if (!_canSkipTextPainter(
+              text,
+              maxWidth,
+              widget.style,
+              textScaler,
+              widget.collapsedMaxLines,
+            )) {
+              final painter = TextPainter(
+                text: TextSpan(text: text, style: widget.style),
+                textDirection: textDirection,
+                textScaler: textScaler,
+                maxLines: widget.collapsedMaxLines,
+              )..layout(maxWidth: maxWidth);
+              overflows = painter.didExceedMaxLines;
+              painter.dispose();
+            }
+            _cachePut(cacheKey, overflows);
           }
         }
         return Column(
@@ -594,29 +675,34 @@ class _Header extends StatelessWidget {
   Widget build(BuildContext context) {
     final user = status.user;
     final uid = user?.id ?? '';
-    final authorName = remarkNameOf(context, uid, user?.name ?? '微博');
-    final hasRemark = hasRemarkOf(context, uid);
-    var flat = false;
-    try {
-      flat = context.select<Settings, bool>((s) => s.flatStatusStyle);
-    } on Object {
-      // 独立预览 / 单测里可能没注入 Settings，按卡片风格处理。
+    final remarkInfo = remarkInfoOf(context, uid, user?.name ?? '微博');
+    final authorName = remarkInfo.name;
+    final hasRemark = remarkInfo.hasRemark;
+    final scopedStyle = StatusStyleScope.maybeOf(context);
+    var flat = scopedStyle?.flatStatusStyle ?? false;
+    if (scopedStyle == null) {
+      try {
+        flat = context.select<Settings, bool>((s) => s.flatStatusStyle);
+      } on Object {
+        // 独立预览 / 单测里可能没注入 Settings，按卡片风格处理。
+      }
     }
     // 扁平风格对齐微博国际版：时间来源一行灰字，不再把精确时间与 IP 属地
     // 全塞进来，避免头部一行过于拥挤。
-    final meta = flat
-        ? [
-            formatWeiboTime(status.createdAt),
-            if (status.source.isNotEmpty) status.source,
-          ].join(' ')
-        : joinMeta([
-            formatWeiboTime(status.createdAt),
-            // 「1小时前」这类相对时间再补一条准确发布时间。
-            if (isRelativeWeiboTime(status.createdAt))
-              formatWeiboTimeExact(status.createdAt),
-            status.source,
-            if (status.region.isNotEmpty) status.region,
-          ]);
+    final String meta;
+    if (flat) {
+      final time = formatWeiboTime(status.createdAt);
+      meta = status.source.isNotEmpty ? '$time ${status.source}' : time;
+    } else {
+      final timePair = formatWeiboTimePair(status.createdAt);
+      meta = joinMeta([
+        timePair.display,
+        // 「1小时前」这类相对时间再补一条准确发布时间。
+        if (timePair.exact != null) timePair.exact!,
+        status.source,
+        if (status.region.isNotEmpty) status.region,
+      ]);
+    }
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
@@ -1216,7 +1302,7 @@ class _SinglePic extends StatelessWidget {
       width: width,
       maxCacheWidth: isTallLong ? 480 : 1080,
       fit: BoxFit.cover,
-      filterQuality: FilterQuality.medium,
+      filterQuality: FilterQuality.low,
       placeholderColor: context.colorScheme.surfaceContainerHighest,
     );
     Widget tile = ImagePressFeedback(

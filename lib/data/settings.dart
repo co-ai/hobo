@@ -3,6 +3,7 @@
 /// 对应 Kotlin 版 `data/Settings.kt`（SharedPreferences），用 [ChangeNotifier] 让界面跟着变。
 library;
 
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -445,6 +446,7 @@ class Settings extends ChangeNotifier {
 
   List<String> _searchHistory = const [];
   Map<String, String> _userRemarks = {};
+  int _remarksRevision = 0;
   int _darkMode = 0;
   double _fontScale = 1;
   int _fontWeightDelta = 0;
@@ -896,6 +898,8 @@ class Settings extends ChangeNotifier {
   }
 
   List<String> get searchHistory => List.unmodifiable(_searchHistory);
+  int get remarksRevision => _remarksRevision;
+  Map<String, String> get userRemarksView => UnmodifiableMapView(_userRemarks);
   String remarkForUser(String uid) =>
       uid.isEmpty ? '' : (_userRemarks[uid] ?? '');
 
@@ -915,6 +919,7 @@ class Settings extends ChangeNotifier {
       if (_userRemarks[uid] == clean) return;
       _userRemarks[uid] = clean;
     }
+    _remarksRevision++;
     _prefs.setString('user_remarks', jsonEncode(_userRemarks));
     notifyListeners();
   }
@@ -933,6 +938,7 @@ class Settings extends ChangeNotifier {
       }
     }
     if (!changed) return;
+    _remarksRevision++;
     _prefs.setString('user_remarks', jsonEncode(_userRemarks));
     notifyListeners();
   }
@@ -943,6 +949,7 @@ class Settings extends ChangeNotifier {
         if (entry.key.trim().isNotEmpty && entry.value.trim().isNotEmpty)
           entry.key.trim(): entry.value.trim(),
     };
+    _remarksRevision++;
     _prefs.setString('user_remarks', jsonEncode(_userRemarks));
     notifyListeners();
   }

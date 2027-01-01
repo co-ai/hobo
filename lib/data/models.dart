@@ -4102,6 +4102,9 @@ List<NearbyPlace> parseNearbyPlaces(Map<String, dynamic>? root) {
   return places.values.toList();
 }
 
+final _weiboAbsoluteTimeCache = <String, int>{};
+const _weiboAbsoluteTimeCacheLimit = 512;
+
 /// 微博时间 → 毫秒时间戳。
 ///
 /// 认毫秒数、`EEE MMM dd HH:mm:ss Z yyyy`，以及 m.weibo.cn 那几种人读格式：
@@ -4112,8 +4115,17 @@ int? weiboTimeMillis(String? raw) {
   if (text.isEmpty) return null;
   final numeric = int.tryParse(text);
   if (numeric != null) return numeric;
+  final cached = _weiboAbsoluteTimeCache[text];
+  if (cached != null) return cached;
   final absolute = _parseWeiboDate(text);
-  if (absolute != null) return absolute.millisecondsSinceEpoch;
+  if (absolute != null) {
+    final millis = absolute.millisecondsSinceEpoch;
+    if (_weiboAbsoluteTimeCache.length >= _weiboAbsoluteTimeCacheLimit) {
+      _weiboAbsoluteTimeCache.clear();
+    }
+    _weiboAbsoluteTimeCache[text] = millis;
+    return millis;
+  }
   return _parseRelativeWeiboDate(text)?.millisecondsSinceEpoch;
 }
 
@@ -4129,24 +4141,24 @@ String formatWeiboTime(String? raw) {
   if (raw == null || raw.trim().isEmpty) return '';
   final millis = weiboTimeMillis(raw);
   if (millis == null) return raw;
-  final diff = DateTime.now().millisecondsSinceEpoch - millis;
+  final now = DateTime.now();
+  return _formatWeiboTimeFromMillis(millis, now);
+}
+
+String _formatWeiboTimeFromMillis(int millis, DateTime now) {
+  final diff = now.millisecondsSinceEpoch - millis;
   if (diff < 60000) return '刚刚';
   if (diff < 3600000) return '${diff ~/ 60000}分钟前';
   if (diff < 86400000) return '${diff ~/ 3600000}小时前';
   final date = DateTime.fromMillisecondsSinceEpoch(millis);
-  final now = DateTime.now();
   final month = date.month.toString().padLeft(2, '0');
   final day = date.day.toString().padLeft(2, '0');
   if (date.year == now.year) return '$month-$day';
   return '${date.year}-$month-$day';
 }
 
-/// 准确发布时间：今天只给 `10:23`，今年给 `11-19 10:23`，跨年带年份。
-String formatWeiboTimeExact(String? raw) {
-  final millis = weiboTimeMillis(raw);
-  if (millis == null) return '';
+String _formatWeiboTimeExactFromMillis(int millis, DateTime now) {
   final date = DateTime.fromMillisecondsSinceEpoch(millis);
-  final now = DateTime.now();
   final clock =
       '${date.hour.toString().padLeft(2, '0')}:'
       '${date.minute.toString().padLeft(2, '0')}';
@@ -4157,6 +4169,28 @@ String formatWeiboTimeExact(String? raw) {
   final day = date.day.toString().padLeft(2, '0');
   if (date.year == now.year) return '$month-$day $clock';
   return '${date.year}-$month-$day $clock';
+}
+
+/// 一次性计算「主显示时间 +（若为相对时间则附带的）准确时间」，
+/// 避免单张卡片头部把同一条 `createdAt` 解析三遍并多次调用 `DateTime.now()`。
+({String display, String? exact}) formatWeiboTimePair(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return (display: '', exact: null);
+  final millis = weiboTimeMillis(raw);
+  if (millis == null) return (display: raw, exact: null);
+  final now = DateTime.now();
+  final display = _formatWeiboTimeFromMillis(millis, now);
+  final isRelative = now.millisecondsSinceEpoch - millis < 86400000;
+  return (
+    display: display,
+    exact: isRelative ? _formatWeiboTimeExactFromMillis(millis, now) : null,
+  );
+}
+
+/// 准确发布时间：今天只给 `10:23`，今年给 `11-19 10:23`，跨年带年份。
+String formatWeiboTimeExact(String? raw) {
+  final millis = weiboTimeMillis(raw);
+  if (millis == null) return '';
+  return _formatWeiboTimeExactFromMillis(millis, DateTime.now());
 }
 
 /// 完整发布时间：始终输出 `YYYY-MM-DD HH:mm`（如 `2026-12-29 15:12`）。

@@ -291,7 +291,7 @@ class _FeedPageState extends State<FeedPage>
   /// 下滑藏起顶栏与底栏，上滑或到顶重新露出。
   /// 连续同向滑动累计超过阈值再切换，避免手指微抖反复触发显隐动画。
   void _handleScroll(double delta, bool atTop) {
-    _scheduleSave();
+    _scheduleSave(reset: delta == 0);
     final activeScroll = _scrolls[_activeTabKey];
     final under =
         activeScroll != null &&
@@ -650,7 +650,8 @@ class _FeedPageState extends State<FeedPage>
 
   String _owner() => _repo?.session?.uid ?? '';
 
-  void _scheduleSave() {
+  void _scheduleSave({bool reset = true}) {
+    if (!reset && (_saveTimer?.isActive ?? false)) return;
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 700), _saveAnchor);
   }
@@ -658,7 +659,10 @@ class _FeedPageState extends State<FeedPage>
   static const _snapshotMaxItems = 60;
   static const _snapshotLeadItems = 15;
 
-  void _saveAnchor() => _saveTab(_activeTabKey);
+  void _saveAnchor() {
+    _saveTimer = null;
+    _saveTab(_activeTabKey);
+  }
 
   /// 记下某个栏目此刻的锚点，并把当前列表 / 游标一起存成续看快照。
   void _saveTab(String key) {

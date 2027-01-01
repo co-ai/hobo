@@ -18,6 +18,7 @@ import 'refresh.dart';
 import 'reply_sheet.dart';
 import 'scroll_anchor.dart';
 import 'status_card.dart';
+import 'status_style_scope.dart';
 
 /// 一条可以一直往下翻的微博流。分页游标就是接口回的那个 `since_id` / `max_id`；
 /// 消息中心这类接口回的是页码，用 [FeedController.paged] 建。
@@ -817,11 +818,14 @@ class StatusListState extends State<StatusList> {
   Map<String, BlockEvalResult> _cachedEvalMap = const {};
 
   /// 扁平列表的长按高亮：按下约 120ms 才亮，滑动超过 10px 立刻取消。
+  /// 用 [ValueNotifier] 局部刷新高亮层，避免按压 / 抬手时重建整张列表。
   Timer? _pressDelay;
   int? _pressPointer;
   Offset? _pressOrigin;
   String? _pressCandidateId;
-  String? _highlightedStatusId;
+  final ValueNotifier<String?> _highlightedStatusId = ValueNotifier<String?>(
+    null,
+  );
   bool _keepPressForActions = false;
 
   ScrollController get _scroll =>
@@ -889,6 +893,7 @@ class StatusListState extends State<StatusList> {
   @override
   void dispose() {
     _pressDelay?.cancel();
+    _highlightedStatusId.dispose();
     widget.controller.removeListener(_onChanged);
     _ownedScroll?.dispose();
     super.dispose();
@@ -900,8 +905,8 @@ class StatusListState extends State<StatusList> {
     _pressPointer = null;
     _pressOrigin = null;
     _pressCandidateId = null;
-    if (_highlightedStatusId == null) return;
-    setState(() => _highlightedStatusId = null);
+    if (_highlightedStatusId.value == null) return;
+    _highlightedStatusId.value = null;
   }
 
   void _onPressDown(Status status, PointerDownEvent event) {
@@ -917,7 +922,7 @@ class StatusListState extends State<StatusList> {
           _pressCandidateId != status.id) {
         return;
       }
-      setState(() => _highlightedStatusId = status.id);
+      _highlightedStatusId.value = status.id;
     });
   }
 
@@ -937,8 +942,8 @@ class StatusListState extends State<StatusList> {
     _pressOrigin = null;
     _pressCandidateId = null;
     if (_keepPressForActions) return;
-    if (_highlightedStatusId != null) {
-      setState(() => _highlightedStatusId = null);
+    if (_highlightedStatusId.value != null) {
+      _highlightedStatusId.value = null;
     }
   }
 
@@ -950,8 +955,8 @@ class StatusListState extends State<StatusList> {
     _pressOrigin = null;
     _pressCandidateId = null;
     if (_keepPressForActions) return;
-    if (_highlightedStatusId != null) {
-      setState(() => _highlightedStatusId = null);
+    if (_highlightedStatusId.value != null) {
+      _highlightedStatusId.value = null;
     }
   }
 
@@ -962,7 +967,7 @@ class StatusListState extends State<StatusList> {
     _pressDelay?.cancel();
     _pressDelay = null;
     _keepPressForActions = true;
-    if (mounted) setState(() => _highlightedStatusId = status.id);
+    if (mounted) _highlightedStatusId.value = status.id;
     try {
       await Future<void>.sync(() => callback(status));
     } finally {
@@ -970,8 +975,8 @@ class StatusListState extends State<StatusList> {
       _pressPointer = null;
       _pressOrigin = null;
       _pressCandidateId = null;
-      if (mounted && _highlightedStatusId == status.id) {
-        setState(() => _highlightedStatusId = null);
+      if (mounted && _highlightedStatusId.value == status.id) {
+        _highlightedStatusId.value = null;
       }
     }
   }
@@ -1072,10 +1077,13 @@ class StatusListState extends State<StatusList> {
     }
     // 平板双栏：右栏正在显示哪一条。手机上没有 [DetailPaneScope]，恒为 null。
     final selection = DetailPaneScope.maybeOf(context)?.selection;
-    final flat = context.select<Settings, bool>((s) => s.flatStatusStyle);
-    final monetColors = context.select<Settings, bool>(
-      (s) => s.statusColorsMonet,
-    );
+    final listSettings = context.select<
+      Settings,
+      ({StatusStyleData style, bool monetColors})
+    >((s) => (style: StatusStyleData.fromSettings(s), monetColors: s.statusColorsMonet));
+    final styleData = listSettings.style;
+    final flat = styleData.flatStatusStyle;
+    final monetColors = listSettings.monetColors;
     // 所有微博列表共用同一个左右边距设置；调用方只决定上下留白。
     final side = statusSideOf(context);
     final padding =
@@ -1087,38 +1095,41 @@ class StatusListState extends State<StatusList> {
                   (widget.dockInset ? pageBottomInset(context) : 24),
                 ))
             .copyWith(left: side, right: side);
-    final content = HoboRefresh(
-      onRefresh: widget.onRefresh ?? controller.refresh,
-      refreshing: controller.refreshing && controller.items.isNotEmpty,
-      // 指示器别落在浮动顶栏底下：列表自己的留白不够时按顶栏高度兜底。
-      topInset:
-          widget.refreshInset ??
-          (padding.top < pageTopInset(context)
-              ? pageTopInset(context)
-              : padding.top),
-      child: hasHeader
-          ? _buildWithHeader(
-              controller,
-              visibleItems,
-              padding,
-              selection,
-              matcher,
-              evalMap,
-              flat,
-              side,
-            )
-          : visibleItems.isEmpty
-          ? _EmptyScrollable(padding: padding, child: _empty(controller))
-          : _buildList(
-              controller,
-              visibleItems,
-              padding,
-              selection,
-              matcher,
-              evalMap,
-              flat,
-              side,
-            ),
+    final content = StatusStyleScope(
+      data: styleData,
+      child: HoboRefresh(
+        onRefresh: widget.onRefresh ?? controller.refresh,
+        refreshing: controller.refreshing && controller.items.isNotEmpty,
+        // 指示器别落在浮动顶栏底下：列表自己的留白不够时按顶栏高度兜底。
+        topInset:
+            widget.refreshInset ??
+            (padding.top < pageTopInset(context)
+                ? pageTopInset(context)
+                : padding.top),
+        child: hasHeader
+            ? _buildWithHeader(
+                controller,
+                visibleItems,
+                padding,
+                selection,
+                matcher,
+                evalMap,
+                flat,
+                side,
+              )
+            : visibleItems.isEmpty
+            ? _EmptyScrollable(padding: padding, child: _empty(controller))
+            : _buildList(
+                controller,
+                visibleItems,
+                padding,
+                selection,
+                matcher,
+                evalMap,
+                flat,
+                side,
+              ),
+      ),
     );
     // 卡片与扁平两种展示风格共用同一层 Monet 底色：卡片模式此前只有中性
     // 页面底，切到卡片后就看不出壁纸取色；扁平模式则靠它承接主题色。
@@ -1171,6 +1182,7 @@ class StatusListState extends State<StatusList> {
         : SliverPadding(
             padding: padding,
             sliver: SliverList.builder(
+              addAutomaticKeepAlives: false,
               itemCount: widget.leading.length + visibleItems.length + 1,
               itemBuilder: (context, index) => _itemAt(
                 controller,
@@ -1313,11 +1325,19 @@ class StatusListState extends State<StatusList> {
       // 高亮层用 Stack 的负边距出血到屏幕边缘，宽度跟随正文左右边距设置。
       final key = ValueKey(status.id.isEmpty ? 'i$itemIndex' : status.id);
       final bleed = side;
-      final pressed = _highlightedStatusId == status.id;
       final line = context.colorScheme.primary.withValues(alpha: 0.55);
       final motion = context.disableAnimations
           ? Duration.zero
           : const Duration(milliseconds: 120);
+      final highlightBox = DecoratedBox(
+        decoration: BoxDecoration(
+          color: context.colorScheme.primary.withValues(alpha: 0.18),
+          border: Border(
+            top: BorderSide(color: line, width: 1),
+            bottom: BorderSide(color: line, width: 1),
+          ),
+        ),
+      );
       return Listener(
         key: key,
         behavior: HitTestBehavior.translucent,
@@ -1336,19 +1356,15 @@ class StatusListState extends State<StatusList> {
               top: -2,
               bottom: 2,
               child: IgnorePointer(
-                child: AnimatedOpacity(
-                  key: ValueKey('flat-press-${status.id}'),
-                  opacity: pressed ? 1 : 0,
-                  duration: motion,
-                  curve: Curves.easeOutCubic,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: context.colorScheme.primary.withValues(alpha: 0.18),
-                      border: Border(
-                        top: BorderSide(color: line, width: 1),
-                        bottom: BorderSide(color: line, width: 1),
-                      ),
-                    ),
+                child: ValueListenableBuilder<String?>(
+                  valueListenable: _highlightedStatusId,
+                  child: highlightBox,
+                  builder: (context, highlightedId, child) => AnimatedOpacity(
+                    key: ValueKey('flat-press-${status.id}'),
+                    opacity: highlightedId == status.id ? 1 : 0,
+                    duration: motion,
+                    curve: Curves.easeOutCubic,
+                    child: child,
                   ),
                 ),
               ),
@@ -1384,6 +1400,7 @@ class StatusListState extends State<StatusList> {
       onNotification: _onScroll,
       child: ListView.builder(
         controller: _scroll,
+        addAutomaticKeepAlives: false,
         scrollCacheExtent: const ScrollCacheExtent.pixels(600),
         padding: padding,
         // 内容不满一屏时也要能下拉，否则空列表刷不了。
