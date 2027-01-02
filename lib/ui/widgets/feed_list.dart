@@ -83,6 +83,7 @@ class FeedController extends ChangeNotifier {
   final List<({int start, String? cursor})> _pageStarts = [];
 
   String? _cursor;
+  String? _knownNewestId;
   int _page = 0;
   bool _started = false;
   bool _disposed = false;
@@ -102,9 +103,6 @@ class FeedController extends ChangeNotifier {
   /// 最近一次刷新按逆序模式前插了多少条；界面据此决定是否恢复刷新前的锚点。
   int lastReversePrependCount = 0;
 
-  /// 逆序刷新遇断层时自动顺着游标补拉的最大额外页数。
-  static const int maxReverseBridgePages = 2;
-
   /// 判断新页是否与旧块接上的头部样本窗口大小（容忍前几条偶发被删）。
   static const int reverseHeadWindow = 15;
 
@@ -123,12 +121,6 @@ class FeedController extends ChangeNotifier {
   bool get hasGap =>
       gapBeforeId != null && (gapCursor?.isNotEmpty ?? false || _paged != null);
 
-  /// 刷新断档时自动向前多拉取的最大补充页数（含首屏最多 1 + 5 = 6 页）。
-  static const int maxAutoGapPages = 5;
-
-  /// 用户点击断档提示条时单次补齐的最大页数。
-  static const int manualGapBatchPages = 3;
-
   void clearNewItemsDivider() {
     if (newItemsDividerBeforeId == null &&
         lastNewCount == 0 &&
@@ -146,6 +138,11 @@ class FeedController extends ChangeNotifier {
   bool get started => _started;
   bool get isEmpty => items.isEmpty;
   String? get cursor => _cursor;
+
+  /// 上次刷新/恢复时已知的最新一条微博 id；即使用户滚得很深、快照切片
+  /// 不包含它，也仍以它为「自上次以来」的边界。
+  String? get knownNewestId => _knownNewestId;
+
   int get page => _page;
   List<({int start, String? cursor})> get pageStarts =>
       List.unmodifiable(_pageStarts);
@@ -192,6 +189,7 @@ class FeedController extends ChangeNotifier {
     int page = 1,
     bool atEnd = false,
     List<({int start, String? cursor})> pageStarts = const [],
+    String? headId,
   }) {
     items.clear();
     final seen = <String>{};
@@ -201,6 +199,11 @@ class FeedController extends ChangeNotifier {
       items.add(status);
     }
     _cursor = cursor;
+    _knownNewestId = (headId != null && headId.isNotEmpty)
+        ? headId
+        : (items.isNotEmpty && items.first.id.isNotEmpty
+              ? items.first.id
+              : null);
     _page = page < 1 ? 1 : page;
     this.atEnd = atEnd;
     _pageStarts
@@ -241,6 +244,7 @@ class FeedController extends ChangeNotifier {
           : await _loader!(null, force: true);
       final oldItems = List<Status>.of(items);
       final freshAll = _dedupeList(page.items);
+      final knownHead = supportsReverseBrowse ? _knownNewestId : null;
       if (keepPreviousOnRefresh &&
           oldItems.isNotEmpty &&
           reverseBrowseActive) {
@@ -253,24 +257,20 @@ class FeedController extends ChangeNotifier {
           for (final s in collected)
             if (s.id.isNotEmpty) s.id,
         };
-        var hasOverlap = _pageOverlapsOld(
-          collected,
-          oldNonTopIds,
-          oldHeadTime,
-        );
+        var hasOverlap =
+            _pageOverlapsOld(collected, oldNonTopIds, oldHeadTime) ||
+            (knownHead != null &&
+                knownHead.isNotEmpty &&
+                collected.any((s) => s.id == knownHead));
         var nextCursor = page.sinceId;
         var currentPage = 1;
         var reachedEnd = paged != null
             ? page.hasMore == false || page.items.isEmpty
             : nextCursor == null || nextCursor.isEmpty;
 
-        // 断档自动补齐：比如上次刷新在 11:00，本次 23:00 刷新只拿到 19:00 之后的第 1 页时，
-        // 若与旧列表（排除置顶）毫无重叠且尚未跨过旧首条时间，自动继续往旧方向补拉。
-        for (
-          var round = 0;
-          !hasOverlap && !reachedEnd && round < maxAutoGapPages;
-          round++
-        ) {
+        // 断档自动补齐：从最新一页沿游标一路往旧方向翻，直到与旧列表（排除置顶）重叠、
+        // 命中已知头节点、跨过旧首条时间或到底；不设固定页数上限。
+        while (!hasOverlap && !reachedEnd) {
           final prevCursor = nextCursor;
           FeedPage extra;
           try {
@@ -302,6 +302,9 @@ class FeedController extends ChangeNotifier {
             if (!s.isTop && s.id.isNotEmpty && oldNonTopIds.contains(s.id)) {
               hasOverlap = true;
             }
+            if (s.id.isNotEmpty && s.id == knownHead) {
+              hasOverlap = true;
+            }
             if (s.id.isEmpty || collectedIds.add(s.id)) {
               collected.add(s);
               addedAny = true;
@@ -324,11 +327,27 @@ class FeedController extends ChangeNotifier {
           }
         }
 
-        final merged = mergeRefreshedStatuses(oldItems, collected);
+        // 有「上次已知最新一条」时，以它为界：之前的才是新微博；它及其
+        // 之后的旧微博只用于恢复连续内容，不能算进「新增」。
+        final knownIndex = knownHead == null
+            ? -1
+            : collected.indexWhere((s) => s.id == knownHead);
+        final freshPart = knownIndex >= 0
+            ? collected.sublist(0, knownIndex)
+            : collected;
+        final knownPart = knownIndex >= 0
+            ? collected.sublist(knownIndex)
+            : const <Status>[];
+        final merged = mergeRefreshedStatuses(
+          oldItems,
+          freshPart,
+          knownOldItems: knownPart,
+        );
+        final insertedCount = merged.items.length - oldItems.length;
         items
           ..clear()
           ..addAll(merged.items);
-        _shiftPageStartsAfterInsert(0, merged.newCount);
+        _shiftPageStartsAfterInsert(0, insertedCount);
         newItemsDividerBeforeId = merged.dividerBeforeId;
         lastNewCount = merged.newCount;
         lastRefreshNewCount = merged.newCount;
@@ -386,6 +405,9 @@ class FeedController extends ChangeNotifier {
             ? page.hasMore == false || page.items.isEmpty
             : page.sinceId == null || page.sinceId!.isEmpty;
       }
+      if (items.isNotEmpty && items.first.id.isNotEmpty) {
+        _knownNewestId = items.first.id;
+      }
     } on Object catch (e) {
       error = e.toString();
     } finally {
@@ -397,8 +419,8 @@ class FeedController extends ChangeNotifier {
 
   /// 逆序浏览的增量刷新：只把新拉到的微博插在列表最上方，底部游标保持不动。
   ///
-  /// 首屏与旧列表头部没有重叠时，顺着游标继续补拉最多 [maxReverseBridgePages]
-  /// 页，仍接不上就在新旧交界处留下断档游标，交给「点击继续补齐」。
+  /// 首屏与旧列表头部没有重叠时，顺着游标一直补拉到衔接或到底；
+  /// 中途失败或游标异常时，才在新旧交界处留下断档游标交给「点击继续补齐」。
   Future<void> _mergeReverse(FeedPage firstPage) async {
     final loader = _loader;
     if (loader == null) return;
@@ -407,6 +429,13 @@ class FeedController extends ChangeNotifier {
       for (final status in items)
         if (status.id.isNotEmpty) status.id,
     };
+    final knownHead = _knownNewestId;
+    final useKnownBoundary =
+        knownHead != null &&
+        knownHead.isNotEmpty &&
+        !existingIds.contains(knownHead);
+    bool containsKnown(List<Status> pageItems) =>
+        useKnownBoundary && pageItems.any((status) => status.id == knownHead);
     final gapIndex = gapBeforeId == null
         ? -1
         : items.indexWhere((status) => status.id == gapBeforeId);
@@ -441,14 +470,9 @@ class FeedController extends ChangeNotifier {
       return;
     }
 
-    var bridged = overlapsHead(firstUnique);
+    var bridged = overlapsHead(firstUnique) || containsKnown(firstUnique);
     var cursor = firstPage.sinceId;
-    var extraPages = 0;
-    while (!bridged &&
-        cursor != null &&
-        cursor.isNotEmpty &&
-        extraPages < maxReverseBridgePages) {
-      extraPages++;
+    while (!bridged && cursor != null && cursor.isNotEmpty) {
       final FeedPage next;
       try {
         next = await _loadGapPage(cursor);
@@ -456,37 +480,55 @@ class FeedController extends ChangeNotifier {
         break;
       }
       final unique = _dedupeList(next.items);
-      if (unique.isEmpty) {
-        final nextCursor = next.sinceId;
-        if (nextCursor == null ||
-            nextCursor.isEmpty ||
-            nextCursor == cursor) {
-          cursor = null;
-          break;
+      if (unique.isNotEmpty) {
+        for (final status in unique) {
+          if (status.id.isEmpty || seen.add(status.id)) collected.add(status);
         }
-        cursor = nextCursor;
-        continue;
+        if (overlapsHead(unique) || containsKnown(unique)) bridged = true;
       }
-      for (final status in unique) {
-        if (status.id.isEmpty || seen.add(status.id)) collected.add(status);
-      }
-      if (overlapsHead(unique)) bridged = true;
       final nextCursor = next.sinceId;
-      if (nextCursor == cursor) {
+      if (nextCursor == null ||
+          nextCursor.isEmpty ||
+          nextCursor == cursor) {
         cursor = null;
         break;
       }
       cursor = nextCursor;
     }
 
+    // 快照只保存锚点附近的切片时，knownHead 可能不在当前列表里。以它为界
+    // 拆出新微博与「以前看过、但切片没保留」的旧内容，避免把旧微博算新增。
+    var newPart = collected;
+    var knownPart = const <Status>[];
+    if (useKnownBoundary) {
+      final knownIndex = collected.indexWhere(
+        (status) => status.id == knownHead,
+      );
+      if (knownIndex >= 0) {
+        newPart = collected.sublist(0, knownIndex);
+        knownPart = collected.sublist(knownIndex);
+      }
+    }
+    final inserted = <Status>[...newPart, ...knownPart];
+    if (inserted.isEmpty) {
+      lastRefreshNewCount = 0;
+      if (items.isNotEmpty && items.first.id.isNotEmpty) {
+        _knownNewestId = items.first.id;
+      }
+      return;
+    }
     final oldHeadAnchor = _firstNonEmptyIdStatus(items);
     final oldHeadId = oldHeadAnchor?.id ?? '';
-    items.insertAll(0, collected);
-    _shiftPageStartsAfterInsert(0, collected.length);
-    newItemsDividerBeforeId = oldHeadId.isEmpty ? null : oldHeadId;
-    lastNewCount = collected.length;
-    lastRefreshNewCount = collected.length;
-    lastReversePrependCount = collected.length;
+    items.insertAll(0, inserted);
+    _shiftPageStartsAfterInsert(0, inserted.length);
+    final dividerAnchor =
+        _firstNonEmptyIdStatus(knownPart)?.id ?? oldHeadId;
+    newItemsDividerBeforeId = newPart.isEmpty || dividerAnchor.isEmpty
+        ? null
+        : dividerAnchor;
+    lastNewCount = newPart.length;
+    lastRefreshNewCount = newPart.length;
+    lastReversePrependCount = inserted.length;
     if (_cursor == null && !atEnd) {
       _page = 1;
       _cursor = cursor;
@@ -499,6 +541,9 @@ class FeedController extends ChangeNotifier {
       gapBeforeId = oldHeadId;
       gapCursor = cursor;
       gapPage = 1;
+    }
+    if (items.isNotEmpty && items.first.id.isNotEmpty) {
+      _knownNewestId = items.first.id;
     }
   }
 
@@ -535,11 +580,7 @@ class FeedController extends ChangeNotifier {
       var currentPage = gapPage;
       var reachedEnd = false;
 
-      for (
-        var round = 0;
-        !hasOverlap && !reachedEnd && round < manualGapBatchPages;
-        round++
-      ) {
+      while (!hasOverlap && !reachedEnd) {
         final prevCursor = cursor;
         final extra = paged != null
             ? await paged(currentPage + 1, force: true)
@@ -1275,7 +1316,12 @@ class StatusListState extends State<StatusList> {
     final listSettings = context.select<
       Settings,
       ({StatusStyleData style, bool monetColors})
-    >((s) => (style: StatusStyleData.fromSettings(s), monetColors: s.statusColorsMonet));
+    >(
+      (s) => (
+        style: StatusStyleData.fromSettings(s),
+        monetColors: s.statusColorsMonetActive,
+      ),
+    );
     final styleData = listSettings.style;
     final flat = styleData.flatStatusStyle;
     final monetColors = listSettings.monetColors;
@@ -1644,11 +1690,17 @@ class StatusListState extends State<StatusList> {
 /// 下拉刷新保留旧内容后的新旧合并算法（供 [FeedController] 与单测共用）。
 ///
 /// - 新鲜条目中未在旧列表出现的放在最前面；
+/// - [knownOldItems] 是「上次已知最新一条」之后补拉到的旧内容：它们排在
+///   新微博之后、旧列表之前，只用于恢复连续内容，不计入 `newCount`；
 /// - 旧列表全部保留，并用新鲜数据同步同一条微博的互动计数/点赞态；
 /// - 返回 `hasOverlap` 标识新旧列表是否已衔接（排除置顶帖，同时兼顾旧首条被删时的时间边界判断）；
-/// - 若存在新增条目，返回旧列表首条的 id 作为「以下是上次看到的内容」分割锚点。
+/// - 若存在新增条目，返回第一条旧内容的有效 id 作为「以下是上次看到的内容」分割锚点。
 ({List<Status> items, String? dividerBeforeId, int newCount, bool hasOverlap})
-mergeRefreshedStatuses(List<Status> oldItems, List<Status> freshItems) {
+mergeRefreshedStatuses(
+  List<Status> oldItems,
+  List<Status> freshItems, {
+  List<Status> knownOldItems = const [],
+}) {
   if (oldItems.isEmpty) {
     return (
       items: freshItems,
@@ -1657,7 +1709,7 @@ mergeRefreshedStatuses(List<Status> oldItems, List<Status> freshItems) {
       hasOverlap: true,
     );
   }
-  if (freshItems.isEmpty) {
+  if (freshItems.isEmpty && knownOldItems.isEmpty) {
     return (
       items: oldItems,
       dividerBeforeId: null,
@@ -1666,7 +1718,7 @@ mergeRefreshedStatuses(List<Status> oldItems, List<Status> freshItems) {
     );
   }
   final freshById = <String, Status>{
-    for (final s in freshItems)
+    for (final s in [...freshItems, ...knownOldItems])
       if (s.id.isNotEmpty) s.id: s,
   };
   final oldIds = <String>{
@@ -1675,13 +1727,25 @@ mergeRefreshedStatuses(List<Status> oldItems, List<Status> freshItems) {
   };
   final oldNonTopIds = _nonTopIdsOf(oldItems);
   final oldHeadTime = _firstNonTopTimeOf(oldItems);
-  final hasOverlap = _pageOverlapsOld(freshItems, oldNonTopIds, oldHeadTime);
+  final knownIds = <String>{
+    for (final s in knownOldItems)
+      if (s.id.isNotEmpty) s.id,
+  };
+  final hasOverlap =
+      knownOldItems.isNotEmpty ||
+      _pageOverlapsOld(freshItems, oldNonTopIds, oldHeadTime);
   final newHead = <Status>[
     for (final s in freshItems)
-      if (s.id.isEmpty || !oldIds.contains(s.id)) s,
+      if (s.id.isEmpty || (!oldIds.contains(s.id) && !knownIds.contains(s.id)))
+        s,
   ];
+  final knownPrefix = <Status>[];
+  final knownPrefixIds = <String>{...oldIds};
+  for (final s in knownOldItems) {
+    if (s.id.isEmpty || knownPrefixIds.add(s.id)) knownPrefix.add(s);
+  }
   final refreshedOld = <Status>[for (final s in oldItems) freshById[s.id] ?? s];
-  if (newHead.isEmpty) {
+  if (newHead.isEmpty && knownPrefix.isEmpty) {
     return (
       items: refreshedOld,
       dividerBeforeId: null,
@@ -1689,10 +1753,13 @@ mergeRefreshedStatuses(List<Status> oldItems, List<Status> freshItems) {
       hasOverlap: true,
     );
   }
-  final anchorId = _firstNonEmptyIdStatus(refreshedOld)?.id ?? '';
+  final anchorId =
+      _firstNonEmptyIdStatus(knownPrefix)?.id ??
+      _firstNonEmptyIdStatus(refreshedOld)?.id ??
+      '';
   return (
-    items: [...newHead, ...refreshedOld],
-    dividerBeforeId: anchorId.isEmpty ? null : anchorId,
+    items: [...newHead, ...knownPrefix, ...refreshedOld],
+    dividerBeforeId: newHead.isEmpty || anchorId.isEmpty ? null : anchorId,
     newCount: newHead.length,
     hasOverlap: hasOverlap,
   );

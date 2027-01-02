@@ -36,15 +36,19 @@ Status _status(
 void main() {
   group('P0 断档补齐页边界、互斥锁与置顶/时间边界判定', () {
     test('loadGap 在中间插入条目后同步后移 pageStarts，不破坏后续快照续页游标', () async {
+      var failGapOnce = true;
       final controller = FeedController(
         (cursor, {required force}) async {
           if (cursor == null) {
             return FeedPage([_status('n0')], 'gap-c1');
           }
-          if (cursor.startsWith('gap-c')) {
-            final idx = int.parse(cursor.substring('gap-c'.length));
-            if (idx <= FeedController.maxAutoGapPages) {
-              return FeedPage([_status('n$idx')], 'gap-c${idx + 1}');
+          if (cursor == 'gap-c1') {
+            return FeedPage([_status('n1')], 'gap-c2');
+          }
+          if (cursor == 'gap-c2') {
+            if (failGapOnce) {
+              failGapOnce = false;
+              throw Exception('transient gap network error');
             }
             // 手动补齐触发这一页，插入 gap-mid 并与 old1 重叠。
             return FeedPage([_status('gap-mid'), _status('old1')], 'gap-end');
@@ -61,9 +65,9 @@ void main() {
         pageStarts: const [(start: 2, cursor: 'c-page2')],
       );
 
-      // 刷新拉 1 页首屏 + maxAutoGapPages 页自动补齐仍未重叠，产生断档（共前插 6 条）。
+      // 刷新拉 1 页首屏 + 1 页补齐后中途失败，产生断档（共前插 2 条）。
       await controller.refresh();
-      final autoCount = 1 + FeedController.maxAutoGapPages;
+      const autoCount = 2;
       expect(controller.hasGap, isTrue);
       expect(controller.gapBeforeId, 'old1');
       expect(controller.items.length, autoCount + 4);
@@ -78,7 +82,7 @@ void main() {
       expect(controller.hasGap, isFalse);
       expect(controller.items.length, autoCount + 5);
       // 再插入 1 条后，old3 的页边界应同步后移到 index 3 + autoCount。
-      final expectedOld3Index = 3 + autoCount;
+      const expectedOld3Index = 3 + autoCount;
       expect(controller.items[expectedOld3Index].id, 'old3');
       expect(controller.pageStarts, [
         (start: 0, cursor: null),

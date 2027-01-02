@@ -243,7 +243,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
                 ),
               ),
             ),
-      body: Builder(builder: (bodyContext) => _buildBody(bodyContext)),
+      body: Builder(builder: _buildBody),
     );
   }
 
@@ -559,12 +559,12 @@ class _HistoryPageState extends State<HistoryPage> {
               icon: HoboGlyphs.clock,
             )
           : Builder(
-              builder: (bodyContext) => ListView.separated(
+              builder: (context) => ListView.separated(
                 padding: EdgeInsets.fromLTRB(
                   16,
-                  pageTopInset(bodyContext),
+                  pageTopInset(context),
                   16,
-                  pageBottomInset(bodyContext),
+                  pageBottomInset(context),
                 ),
                 itemCount: visible.length,
                 separatorBuilder: (_, _) => const SizedBox(height: 8),
@@ -830,12 +830,12 @@ class _DraftsPageState extends State<DraftsPage> {
               icon: HoboGlyphs.edit,
             )
           : Builder(
-              builder: (bodyContext) => ListView.separated(
+              builder: (context) => ListView.separated(
                 padding: EdgeInsets.fromLTRB(
                   16,
-                  pageTopInset(bodyContext),
+                  pageTopInset(context),
                   16,
-                  pageBottomInset(bodyContext),
+                  pageBottomInset(context),
                 ),
                 itemCount: visible.length,
                 separatorBuilder: (_, _) => const SizedBox(height: 8),
