@@ -1540,6 +1540,7 @@ class Status {
     int? reposts,
     int? reads,
     User? user,
+    Status? retweeted,
   }) {
     return Status(
       id: id,
@@ -1550,7 +1551,7 @@ class Status {
       user: user ?? this.user,
       media: media,
       bigPic: bigPic,
-      retweeted: retweeted,
+      retweeted: retweeted ?? this.retweeted,
       reposts: reposts ?? this.reposts,
       comments: comments ?? this.comments,
       attitudes: attitudes ?? this.attitudes,
@@ -1775,7 +1776,7 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
     comments: o.intOf('comments_count'),
     attitudes: o.intOf('attitudes_count'),
     reads: rawReads == null ? 0 : jCount(rawReads),
-    liked: o.boolean('liked'),
+    liked: _parseLikedState(o),
     favorited: o.boolean('favorited'),
     region: o.str('region_name'),
     editCount: editCount,
@@ -1796,6 +1797,18 @@ Status? _parseStatus(Map<String, dynamic>? o, int depth) {
     fastRepostUser: fastRepostUser,
   );
 }
+
+/// 微博不同接口对「当前用户是否已赞」的字段名不统一：
+/// - 桌面端 `weibo.com/ajax/*` 与移动端 `m.weibo.cn` 信息流普遍下发 `attitudes_status`（1=已赞，0=未赞）；
+/// - 评论与本地快照缓存使用布尔 `liked`（部分接口亦可能返回 `attitude_status` / `is_liked` / `isLiked`）。
+bool _parseLikedState(Map<String, dynamic> o) =>
+    o.boolean('liked') ||
+    o.boolean('attitudes_status') ||
+    o.intOf('attitudes_status') > 0 ||
+    o.boolean('attitude_status') ||
+    o.intOf('attitude_status') > 0 ||
+    o.boolean('is_liked') ||
+    o.boolean('isLiked');
 
 LiveCardInfo? _parseLiveCard(Map<String, dynamic>? page) {
   if (page == null) return null;
@@ -2981,7 +2994,7 @@ class Comment {
       likes: o.has('like_count')
           ? o.intOf('like_count')
           : o.intOf('like_counts'),
-      liked: o.boolean('liked'),
+      liked: _parseLikedState(o),
       reply: reply,
       replies: replies,
       replyCount: math.max(rawTotal, replies.length),

@@ -202,6 +202,15 @@ class HoboBlurBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 浮在滚动正文上方的顶栏 / 选项卡 / 底栏必须拦截自身区域的指针命中，
+    // 否则 LiquidGlass / M3GlassSurface / DecoratedBox 的空白区域会穿透点击到被遮挡的列表内容。
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      child: _buildSurface(context),
+    );
+  }
+
+  Widget _buildSurface(BuildContext context) {
     final scheme = context.colorScheme;
     if (context.isM3) {
       final hasBackdrop = context.hasBackdrop;

@@ -625,6 +625,11 @@ class Repo extends ChangeNotifier {
   final Map<String, String> _uidByNameCache = {};
   final Map<String, int> _likeBusy = {};
 
+  /// 近期已确认成功的点赞 / 取消赞覆盖表（TTL 内兜底微博信息流边缘缓存或未下发
+  /// `attitudes_status` 的接口，避免刚赞完立刻刷新红心短暂回弹）。
+  static const _likeOverrideTtlMs = 2 * 60 * 1000;
+  final Map<String, ({bool liked, int at})> _likeOverrides = {};
+
   /// 点赞被服务端限流后的退避闸门，见 [LikeGate]。
   final _likeGate = LikeGate();
 
@@ -1072,8 +1077,55 @@ class Repo extends ChangeNotifier {
     _followedSyncPending = null;
     _voteCache.clear();
     _statusVoteIdCache.clear();
+    _likeOverrides.clear();
     _superTopicCheckInKey = '';
     _checkedInSuperTopics = <String>{};
+  }
+
+  /// 对解析出的微博套用本会话近期已确认成功的点赞/取消赞状态（TTL 2 分钟）。
+  ///
+  /// 服务端正常返回 `attitudes_status` 时与之保持一致；若服务端流接口存在短时缓存
+  /// 延迟或未下发该字段，则在 TTL 内保留刚确认成功的点赞状态。
+  @visibleForTesting
+  Status applyLikeState(Status status, {int? nowMs}) {
+    if (_likeOverrides.isEmpty) return status;
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    var result = status;
+    final retweeted = status.retweeted;
+    if (retweeted != null) {
+      final updatedRetweeted = applyLikeState(retweeted, nowMs: now);
+      if (!identical(updatedRetweeted, retweeted)) {
+        result = result.copyWith(retweeted: updatedRetweeted);
+      }
+    }
+    final override = _likeOverrides[result.id];
+    if (override == null) return result;
+    if (now - override.at > _likeOverrideTtlMs) {
+      _likeOverrides.remove(result.id);
+      return result;
+    }
+    if (result.liked == override.liked) return result;
+    return result.copyWith(
+      liked: override.liked,
+      attitudes: override.liked
+          ? math.max(1, result.attitudes)
+          : result.attitudes,
+    );
+  }
+
+  List<Status> _applyLikeStates(List<Status> items) {
+    if (_likeOverrides.isEmpty || items.isEmpty) return items;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return [for (final s in items) applyLikeState(s, nowMs: now)];
+  }
+
+  FeedPage _applyLikeStatesPage(FeedPage page) {
+    if (_likeOverrides.isEmpty || page.items.isEmpty) return page;
+    return FeedPage(
+      _applyLikeStates(page.items),
+      page.sinceId,
+      hasMore: page.hasMore,
+    );
   }
 
   Future<void> switchAccount(Account account) async {
@@ -1145,7 +1197,7 @@ class Repo extends ChangeNotifier {
       }
       throw ApiException(message);
     }
-    return page;
+    return _applyLikeStatesPage(page);
   }
 
   static const _desktopFollowPrefix = 'desktop:';
@@ -1204,8 +1256,8 @@ class Repo extends ChangeNotifier {
       referer: 'https://weibo.com/',
       xsrfToken: xsrf.isEmpty ? null : xsrf,
     );
-    final items = statusesOf(
-      root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
+    final items = _applyLikeStates(
+      statusesOf(root.arr('statuses') ?? root.obj('data')?.arr('statuses')),
     );
     if (items.isEmpty && root.intOf('ok', 1) != 1) {
       throw ApiException(
@@ -1365,7 +1417,7 @@ class Repo extends ChangeNotifier {
       throw ApiException(message);
     }
     final arr = data.arr('statuses');
-    final items = statusesOf(arr);
+    final items = _applyLikeStates(statusesOf(arr));
     final next = _firstNonEmpty([data.str('max_id'), data.str('since_id')]);
     return FeedPage(items, next.isEmpty ? null : next);
   }
@@ -1435,8 +1487,8 @@ class Repo extends ChangeNotifier {
       }
       rethrow;
     }
-    final items = statusesOf(
-      root.arr('statuses') ?? root.obj('data')?.arr('statuses'),
+    final items = _applyLikeStates(
+      statusesOf(root.arr('statuses') ?? root.obj('data')?.arr('statuses')),
     );
     if (items.isEmpty && root.intOf('ok', 1) != 1) {
       final message = _firstNonEmpty([
@@ -2353,9 +2405,10 @@ class Repo extends ChangeNotifier {
     final parsed = Status.from(root.obj('data'));
     if (parsed == null) return null;
     final favorited = isFavorited(id);
-    return parsed.favorited == favorited
+    final withFavorite = parsed.favorited == favorited
         ? parsed
         : parsed.copyWith(favorited: favorited);
+    return applyLikeState(withFavorite);
   }
 
   /// 桌面端微博详情（`weibo.com/ajax/statuses/show`）：与分组流 `groupstimeline` 同源，
@@ -2392,9 +2445,10 @@ class Repo extends ChangeNotifier {
         final parsed = Status.from(payload);
         if (parsed == null) return null;
         final favorited = isFavorited(cleanId);
-        return parsed.favorited == favorited
+        final withFavorite = parsed.favorited == favorited
             ? parsed
             : parsed.copyWith(favorited: favorited);
+        return applyLikeState(withFavorite);
       } on ApiHttpException catch (e) {
         if (loggedIn && !warmed && (e.code == 400 || e.code == 403)) {
           warmed = true;
@@ -3142,6 +3196,12 @@ class Repo extends ChangeNotifier {
           liked ? {'id': id} : {'id': id, 'attitude': 'heart'},
         );
       }
+      if (ok) {
+        _likeOverrides[id] = (
+          liked: !liked,
+          at: DateTime.now().millisecondsSinceEpoch,
+        );
+      }
       Api.cache?.invalidate(
         Api.url('https://m.weibo.cn/statuses/show', {'id': id}),
         cookie(),
@@ -3370,7 +3430,7 @@ class Repo extends ChangeNotifier {
       page: page,
       known: {...known, ..._prevFavoriteIds},
     );
-    final items = result.items;
+    final items = _applyLikeStates(result.items);
     _prevFavoriteIds = {for (final status in items) status.id};
     if (items.isNotEmpty) {
       store.addFavorites(items);
@@ -3379,7 +3439,15 @@ class Repo extends ChangeNotifier {
         localFavoriteIds[status.id] = true;
       }
     }
-    return result;
+    if (identical(items, result.items)) return result;
+    return FavoritePage(
+      items: items,
+      rawCount: result.rawCount,
+      skipped: result.skipped,
+      nextCursor: result.nextCursor,
+      reachedEnd: result.reachedEnd,
+      repeated: result.repeated,
+    );
   }
 
   /// 信息流「收藏」栏目：登录态直接读微博收藏夹，和顶栏收藏页读的是同一份。
@@ -3389,7 +3457,7 @@ class Repo extends ChangeNotifier {
   /// 的那些。用户看起来就是「旧收藏同步不过来」。纯本地模式照旧只有本机。
   Future<FeedPage> favoriteFeed({String? cursor, bool force = false}) async {
     if (session?.loggedIn != true) {
-      return FeedPage(store.favorites(), null, hasMore: false);
+      return FeedPage(_applyLikeStates(store.favorites()), null, hasMore: false);
     }
     final page = await onlineFavorites(cursor: cursor, force: force);
     return FeedPage(page.items, page.nextCursor, hasMore: page.hasMore);
@@ -4434,11 +4502,13 @@ class Repo extends ChangeNotifier {
           xsrfToken: xsrf.isEmpty ? null : xsrf,
         );
         if (root.intOf('ok', 0) == 1 && root.obj('data') != null) {
-          return parseDesktopUserStatuses(
-            root,
-            uid: uid,
-            page: page,
-            currentSinceId: sinceId,
+          return _applyLikeStatesPage(
+            parseDesktopUserStatuses(
+              root,
+              uid: uid,
+              page: page,
+              currentSinceId: sinceId,
+            ),
           );
         }
         if (!warmed) {
@@ -4613,7 +4683,7 @@ class Repo extends ChangeNotifier {
           final arr =
               root.obj('data')?.arr('list') ??
               root.obj('data')?.arr('statuses');
-          final items = statusesOf(arr);
+          final items = _applyLikeStates(statusesOf(arr));
           return FeedPage(
             items,
             items.isNotEmpty ? '${current + 1}' : null,

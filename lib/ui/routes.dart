@@ -215,8 +215,16 @@ void openSearch(
   BuildContext context, {
   String query = '',
   bool expand = false,
+  bool popOnBack = false,
 }) {
-  pushPage(context, SearchPage(initialQuery: query, expandSearch: expand));
+  pushPage(
+    context,
+    SearchPage(
+      initialQuery: query,
+      expandSearch: expand,
+      popOnBack: popOnBack,
+    ),
+  );
 }
 
 /// 打开完整热搜榜。选中某一条时返回它的标题，发现页拿到后直接发起搜索。
