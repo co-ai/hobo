@@ -117,6 +117,7 @@ String exportBackupJson({
     'notify_likes': settings.notifyLikes,
     'notify_banner': settings.notifyBanner,
     'notify_interval': settings.notifyInterval.minutes,
+    'monet_color_enabled': settings.monetColorEnabled,
     'reverse_browse': settings.reverseBrowse,
     'image_browse_quality': settings.imageBrowseQuality.key,
     'data_saver_mode': settings.dataSaverMode.key,
@@ -430,6 +431,7 @@ void _applySettingsMap(Settings s, Map<String, Object?> m) {
   onBool('notify_banner', s.applyNotifyBanner);
   onInt('notify_interval', (v) => s.applyNotifyInterval(NotifyInterval.fromMinutes(v)));
   onBool('reverse_browse', s.applyReverseBrowse);
+  onBool('monet_color_enabled', s.applyMonetColorEnabled);
   onStr(
     'image_browse_quality',
     (v) => s.applyImageBrowseQuality(ImageBrowseQuality.fromKey(v)),
